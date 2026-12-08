@@ -643,7 +643,7 @@ STRUCTURED PROFILE:
         structured_resume: StructuredResume,
         missing_information: Optional[List[str]] = None,
         target_role: Optional[str] = None,
-        strict_fail: bool = False,
+        strict_fail: bool = True,
     ) -> FixMyResumeResult:
         profile_json = structured_resume.model_dump_json(indent=2)
         missing_json = json.dumps(missing_information or [], indent=2)
@@ -691,7 +691,7 @@ CANDIDATE PROFILE:
         self,
         file_path: str | Path,
         target_role: Optional[str] = None,
-        strict_fail: bool = False,
+        strict_fail: bool = True,
     ) -> dict:
         raw_text, extracted_links = extract_resume_content(file_path)
         structured = self.structure_resume(raw_text, extracted_links=extracted_links)

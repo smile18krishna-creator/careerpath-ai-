@@ -43,7 +43,8 @@ def analyze_resume_with_ai(
             engine = ResumeAIEngine()
             result = engine.run_pipeline(
                 file_path=file_path,
-                target_role=target_role
+                target_role=target_role,
+                strict_fail=True,
             )
 
         # Convert Pydantic results into JSON

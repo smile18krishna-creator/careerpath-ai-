@@ -130,6 +130,18 @@ def test_non_retryable_client_error_fails_immediately(monkeypatch):
     assert models.calls == ["gemini-3.5-flash"]
 
 
+def test_fix_my_resume_propagates_gemini_failure_by_default():
+    engine = object.__new__(ResumeAIEngine)
+
+    def fail_generation(**_kwargs):
+        raise RuntimeError("Gemini unavailable")
+
+    engine._generate_structured = fail_generation
+
+    with pytest.raises(RuntimeError, match="Gemini unavailable"):
+        engine.fix_my_resume(StructuredResume())
+
+
 def test_pipeline_separates_project_links_from_profile_links(monkeypatch):
     profile_github = "https://github.com/candidate"
     linkedin = "https://linkedin.com/in/candidate"

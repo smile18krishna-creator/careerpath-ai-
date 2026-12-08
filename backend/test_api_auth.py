@@ -14,6 +14,7 @@ from career_ai import (
 )
 from database import Base, get_db
 from models import Job, Resume, Skill, User
+from routers.ai_resume import router as ai_resume_router
 from routers.job_matching import router as job_matching_router
 from routers.resumes import router as resumes_router
 from routers.user_skills import router as user_skills_router
@@ -44,6 +45,7 @@ def client_and_users(monkeypatch):
     app.include_router(user_skills_router)
     app.include_router(job_matching_router)
     app.include_router(resumes_router)
+    app.include_router(ai_resume_router)
     app.include_router(users_router)
 
     def override_get_db():
@@ -498,6 +500,48 @@ def test_gemini_failure_does_not_fall_back_to_keyword_analysis(client_and_users,
     db.refresh(resume)
     assert resume.status == "uploaded"
     assert resume.parsed_data is None
+
+
+def test_fix_my_resume_endpoint_requires_strict_gemini_pipeline(client_and_users, monkeypatch):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+    db = object_session(first_user)
+    resume = Resume(
+        user_id=first_user.id,
+        original_filename="resume.pdf",
+        stored_filename="resume.pdf",
+        file_path=f"users/{first_user.id}/resume.pdf",
+        status="uploaded",
+    )
+    db.add(resume)
+    db.commit()
+    db.refresh(resume)
+
+    class FakeResumeAIEngine:
+        def run_pipeline(self, **kwargs):
+            assert kwargs["strict_fail"] is True
+            return {
+                "resume_section": {
+                    "char_count": 120,
+                    "extracted_links": [],
+                    "structured_resume": StructuredResume(),
+                },
+                "main_section": {
+                    "target_role": None,
+                    "candidate_name": "Candidate",
+                    "missed_in_resume": [],
+                    "fix_my_resume": FixMyResumeResult(),
+                    "important_features": {"key_strengths": []},
+                },
+            }
+
+    monkeypatch.setattr("routers.ai_resume.download_object", lambda _key: b"%PDF-test")
+    monkeypatch.setattr("routers.ai_resume.ResumeAIEngine", FakeResumeAIEngine)
+
+    response = client.post(f"/api/ai-resume/{resume.id}/analyze")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ai_analyzed"
 
 
 def test_signed_upload_completion_rejects_another_users_path(client_and_users):
