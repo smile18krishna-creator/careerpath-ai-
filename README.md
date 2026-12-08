@@ -94,10 +94,11 @@ Requirements: Node.js 22+ and Python 3.12+.
 
 1. Copy `.env.example` to `.env`. Set the Google OAuth client ID. For direct local Supabase uploads, also set the frontend Supabase URL and publishable key.
 2. Copy `backend/.env.example` to `backend/.env`. Add the Google client ID and Gemini API key. To use Supabase locally, also set the database URL, project URL, service-role key, and bucket name; otherwise the API uses local SQLite and local file storage.
-3. Install frontend packages from the repository root:
+3. Install frontend packages from the repository root and Start Vite from the repository root in another terminal:
 
    ```sh
    npm ci
+    npm run dev
    ```
 
 4. Install and start the API from `backend/`:
@@ -105,12 +106,6 @@ Requirements: Node.js 22+ and Python 3.12+.
    ```sh
    python -m pip install -r requirements-dev.txt
    python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
-   ```
-
-5. Start Vite from the repository root in another terminal:
-
-   ```sh
-   npm run dev
    ```
 
 Never commit real environment files, API keys, database passwords, session-signing secrets, or uploaded resumes.
