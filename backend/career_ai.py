@@ -6,6 +6,7 @@ import time
 import webbrowser
 from pathlib import Path
 from typing import List, Literal, Optional, Sequence, Type, TypeVar
+from urllib.parse import unquote, urlsplit
 
 import pymupdf
 from docx import Document
@@ -15,11 +16,17 @@ from google.genai import errors, types
 from pydantic import BaseModel, Field
 
 ENV_PATH = Path(__file__).resolve().parent / ".env"
-load_dotenv(dotenv_path=ENV_PATH, override=True)
+load_dotenv(dotenv_path=ENV_PATH)
 
 MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-DEFAULT_FALLBACK = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-4-hydrogen")
-FALLBACK_MODELS_ENV = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-4-hydrogen,gemini-3.8-flash")
+DEFAULT_FALLBACK = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash")
+FALLBACK_MODELS_ENV = os.getenv(
+    "GEMINI_FALLBACK_MODELS",
+    "gemini-3.5-flash,gemini-3.6-flash",
+)
+MAX_MODEL_ATTEMPTS = 3
+RETRY_DELAYS = (0.5, 1.0)
+RETRYABLE_CLIENT_CODES = {429, 500, 502, 503, 504}
 
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
 
@@ -68,6 +75,131 @@ def _dedupe_preserve_order(items: List[str]) -> List[str]:
             seen.add(key)
             result.append(val)
     return result
+
+
+def normalize_resume_url(raw_url: str, allow_contact: bool = False) -> Optional[str]:
+    if not isinstance(raw_url, str):
+        return None
+    normalized = _normalize_url(raw_url)
+    if not normalized:
+        return None
+
+    parsed = urlsplit(normalized)
+    allowed_schemes = {"http", "https"}
+    if allow_contact:
+        allowed_schemes.update({"mailto", "tel"})
+    if parsed.scheme.lower() not in allowed_schemes:
+        return None
+    if parsed.scheme.lower() in {"http", "https"} and not parsed.netloc:
+        return None
+    if parsed.scheme.lower() in {"mailto", "tel"} and not parsed.path:
+        return None
+    return parsed.geturl()
+
+
+def _link_context(resume_text: str, url: str) -> str:
+    lowered_text = resume_text.lower()
+    parsed = urlsplit(url)
+    search_terms = (
+        url.lower(),
+        f"{parsed.netloc}{parsed.path}".lower(),
+    )
+    position = next(
+        (lowered_text.find(term) for term in search_terms if term and lowered_text.find(term) >= 0),
+        -1,
+    )
+    if position < 0:
+        return ""
+
+    line_start = max(
+        resume_text.rfind("\n", 0, position),
+        resume_text.rfind("\r", 0, position),
+    ) + 1
+    line_end = resume_text.find("\n", position)
+    if line_end < 0:
+        line_end = len(resume_text)
+    return resume_text[max(line_start, position - 180):min(line_end, position + len(url) + 60)]
+
+
+def _matching_project(
+    url: str,
+    label: str,
+    resume_text: str,
+    projects: List["ProjectItem"],
+) -> Optional["ProjectItem"]:
+    parsed = urlsplit(url)
+    hostname = (parsed.hostname or "").lower()
+    if parsed.scheme.lower() in {"mailto", "tel"} or "linkedin.com" in hostname:
+        return None
+
+    path_segments = [
+        re.sub(r"[^a-z0-9]+", "", unquote(segment).lower())
+        for segment in parsed.path.split("/")
+        if segment
+    ]
+    project_path_segments = path_segments[1:] if hostname == "github.com" and len(path_segments) > 1 else (
+        [] if hostname == "github.com" else path_segments
+    )
+    context_tokens = set(re.findall(r"[a-z0-9]+", f"{label} {_link_context(resume_text, url)}".lower()))
+    context_compact = re.sub(r"[^a-z0-9]+", "", f"{label} {_link_context(resume_text, url)}".lower())
+    matches = []
+
+    for project in projects:
+        project_tokens = re.findall(r"[a-z0-9]+", project.name.lower())
+        project_compact = "".join(project_tokens)
+        if not project_compact:
+            continue
+
+        context_match = (
+            project_compact in context_compact
+            if len(project_compact) >= 4
+            else all(token in context_tokens for token in project_tokens)
+        )
+        context_match = context_match or any(
+            len(token) >= 4 and token in context_tokens
+            for token in project_tokens
+        )
+        path_match = any(
+            segment == project_compact
+            or (len(project_compact) >= 4 and project_compact in segment)
+            or (
+                len(project_compact) < 4
+                and all(token in re.findall(r"[a-z0-9]+", segment) for token in project_tokens)
+            )
+            for segment in project_path_segments
+        )
+        if context_match or path_match:
+            matches.append((len(project_compact), project))
+
+    if matches:
+        return max(matches, key=lambda match: match[0])[1]
+    if hostname == "github.com" and len(path_segments) > 1 and len(projects) == 1:
+        return projects[0]
+    return None
+
+
+def _profile_link_label(url: str, label: str) -> str:
+    parsed = urlsplit(url)
+    hostname = (parsed.hostname or "").lower()
+    label_lower = label.lower()
+    path_segments = [segment for segment in parsed.path.split("/") if segment]
+
+    if parsed.scheme.lower() == "mailto":
+        return "Email"
+    if "github.com" in hostname:
+        if len(path_segments) <= 1 or "profile" in label_lower:
+            return "GitHub Profile"
+        return "GitHub Repository"
+    if "linkedin.com" in hostname:
+        return "LinkedIn"
+    if (
+        "portfolio" in label_lower
+        or any(host in hostname for host in ("vercel.app", "netlify.app", "github.io"))
+    ):
+        return "Portfolio"
+    if label and label.lower() not in {"link", "other link", "resume link"}:
+        return label
+    return "Other link"
 
 
 # ---------------------------------------------------------
@@ -307,7 +439,7 @@ class ResumeAIEngine:
         last_error: Optional[Exception] = None
 
         for model_name in models_to_try:
-            for attempt in range(2):
+            for attempt in range(MAX_MODEL_ATTEMPTS):
                 try:
                     response = self.client.models.generate_content(
                         model=model_name,
@@ -323,15 +455,16 @@ class ResumeAIEngine:
                     return schema.model_validate_json(response.text)
                 except errors.ServerError as exc:
                     last_error = exc
-                    if attempt == 0:
-                        time.sleep(2)
+                    if attempt < MAX_MODEL_ATTEMPTS - 1:
+                        time.sleep(RETRY_DELAYS[attempt])
                 except errors.ClientError as exc:
                     last_error = exc
-                    if exc.code == 429:
-                        if attempt == 0:
-                            time.sleep(3)
-                    elif exc.code == 404:
+                    if exc.code == 404:
                         break
+                    if exc.code in RETRYABLE_CLIENT_CODES:
+                        if attempt < MAX_MODEL_ATTEMPTS - 1:
+                            time.sleep(RETRY_DELAYS[attempt])
+                        continue
                     else:
                         raise RuntimeError(
                             f"Client error ({exc.code}) while {error_context} using '{model_name}': {exc.message}"
@@ -352,7 +485,9 @@ class ResumeAIEngine:
 Extract structured candidate information strictly from the resume text and extracted links below.
 Rules:
 - Do NOT invent or assume facts, dates, companies, degrees, projects, achievements, responsibilities, or skills not present in the text/links.
-- Capture ALL links present in the resume (GitHub, LinkedIn, Portfolio, GitLab, Hugging Face, project demos, personal websites, etc.) into `links`, and populate `github_url`, `linkedin_url`, and `portfolio_url` when matching links exist.
+- Keep general profile/contact links (GitHub profile, LinkedIn profile, portfolio, email) in `links`; do not put project repository or demo links there.
+- Put each project repository or demo URL in the matching `ProjectItem.links`, using the project name in its label, nearby resume text, or URL path to identify the project.
+- Populate `github_url`, `linkedin_url`, and `portfolio_url` only with general profile links, never project repositories or demos.
 - Separate `responsibilities` (duties, day-to-day work, ownership) and `achievements` (awards, honors, competitions, hackathons, milestones, standout accomplishments explicitly stated in the resume) both inside each `experience` item and at the top-level `responsibilities` / `achievements` lists.
 - If a field is missing or unclear, leave it null or an empty list.
 - Deduplicate repeated items while preserving exact terms/URLs from the resume.
@@ -372,39 +507,88 @@ RESUME TEXT:
             error_context="structuring resume",
         )
 
-        # Ensure every link detected in the file is preserved in `links`
-        existing_urls = {
-            norm
-            for item in structured.links
-            if (norm := _normalize_url(item.url))
-        }
-        for raw_url in detected_links:
-            norm = _normalize_url(raw_url)
-            if norm and norm not in existing_urls:
-                label = "Link"
-                lower_u = norm.lower()
-                if "github.com" in lower_u:
-                    label = "GitHub"
-                elif "linkedin.com" in lower_u:
-                    label = "LinkedIn"
-                elif any(k in lower_u for k in ("portfolio", "vercel.app", "netlify.app", "github.io")):
-                    label = "Portfolio"
-                structured.links.append(ResumeLinkItem(label=label, url=norm))
-                existing_urls.add(norm)
+        project_urls = {}
+        for project in structured.projects:
+            project_links = []
+            for raw_url in project.links:
+                url = normalize_resume_url(raw_url)
+                if not url:
+                    continue
+                key = url.lower().rstrip("/")
+                if key not in project_urls:
+                    project_urls[key] = project
+                if url not in project_links:
+                    project_links.append(url)
+            project.links = project_links
 
-        # Auto-fill top-level github_url / linkedin_url / portfolio_url if detected in `links`
-        for item in structured.links:
-            norm = _normalize_url(item.url) or item.url.strip()
-            lower_u = norm.lower()
-            if not structured.github_url and "github.com" in lower_u:
-                structured.github_url = norm
-            elif not structured.linkedin_url and "linkedin.com" in lower_u:
-                structured.linkedin_url = norm
-            elif not structured.portfolio_url and (
-                item.label.lower() == "portfolio"
-                or any(k in lower_u for k in ("portfolio", "vercel.app", "netlify.app", "github.io"))
+        candidates = {}
+
+        def add_candidate(label: str, raw_url: Optional[str]) -> None:
+            if not raw_url:
+                return
+            url = normalize_resume_url(raw_url, allow_contact=True)
+            if not url and label.lower() == "email" and re.fullmatch(
+                r"[^@\s]+@[^@\s]+\.[^@\s]+",
+                raw_url.strip(),
             ):
-                structured.portfolio_url = norm
+                url = f"mailto:{raw_url.strip()}"
+            if not url:
+                return
+            key = url.lower().rstrip("/")
+            current_label = candidates.get(key, ("", ""))[0]
+            if key not in candidates or current_label.lower() in {
+                "",
+                "link",
+                "other link",
+                "resume link",
+            }:
+                candidates[key] = (label, url)
+
+        for item in structured.links:
+            add_candidate(item.label, item.url)
+        add_candidate("GitHub Profile", structured.github_url)
+        add_candidate("LinkedIn", structured.linkedin_url)
+        add_candidate("Portfolio", structured.portfolio_url)
+        if structured.email:
+            add_candidate("Email", f"mailto:{structured.email}")
+        for raw_url in detected_links:
+            add_candidate("", raw_url)
+
+        profile_links = []
+        profile_urls = set()
+        for key, (label, url) in candidates.items():
+            project = project_urls.get(key) or _matching_project(
+                url,
+                label,
+                resume_text,
+                structured.projects,
+            )
+            if project:
+                project_key = url.lower().rstrip("/")
+                if project_key not in project_urls:
+                    project.links.append(url)
+                    project_urls[project_key] = project
+                continue
+
+            if key not in profile_urls:
+                profile_links.append(
+                    ResumeLinkItem(label=_profile_link_label(url, label), url=url)
+                )
+                profile_urls.add(key)
+
+        structured.links = profile_links
+        structured.github_url = next(
+            (item.url for item in profile_links if item.label == "GitHub Profile"),
+            None,
+        )
+        structured.linkedin_url = next(
+            (item.url for item in profile_links if item.label == "LinkedIn"),
+            None,
+        )
+        structured.portfolio_url = next(
+            (item.url for item in profile_links if item.label == "Portfolio"),
+            None,
+        )
 
         # Roll up experience responsibilities & achievements if top-level lists are empty
         rolled_resp: List[str] = list(structured.responsibilities)
@@ -522,6 +706,9 @@ CANDIDATE PROFILE:
         resume_section = {
             "char_count": len(raw_text),
             "extracted_links": [item.url for item in structured.links],
+            "profile_links": [
+                item.model_dump(mode="json") for item in structured.links
+            ],
             "structured_resume": structured,
             "skill_groups": analysis.skill_groups,
             "normalized_skills": analysis.normalized_skills,

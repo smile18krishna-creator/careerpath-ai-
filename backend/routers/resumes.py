@@ -1,22 +1,27 @@
 import io
+import logging
 import mimetypes
 import os
 import tempfile
 import zipfile
 from fastapi import APIRouter, UploadFile, File, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import func
 from pathlib import Path
 from uuid import uuid4
 
+from career_ai import ResumeAIEngine, normalize_resume_url
 from database import get_db
 from models import Resume, User, Skill
-from resume_parser import analyze_resume
 from security import get_current_user, require_owner
 from storage import (
     create_signed_upload_token,
     download_object,
     remove_object,
+    remove_objects,
+    StorageError,
     upload_object,
 )
 
@@ -31,6 +36,11 @@ MAX_FILE_SIZE = 10 * 1024 * 1024
 
 # Allowed formats
 ALLOWED_EXTENSIONS = {".pdf", ".docx"}
+logger = logging.getLogger(__name__)
+
+
+def _resume_link_key(url: str) -> str:
+    return url.strip().rstrip("/").lower()
 
 
 class ResumeUploadIntent(BaseModel):
@@ -59,25 +69,152 @@ def _validate_file_content(extension: str, content: bytes) -> None:
         raise HTTPException(status_code=400, detail="Invalid DOCX file") from None
 
 
-@router.post("/upload-url")
+def _replace_user_resume(db: Session, user_id: int, resume: Resume) -> Resume:
+    user = (
+        db.query(User)
+        .filter(User.id == user_id)
+        .with_for_update()
+        .first()
+    )
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    previous_resumes = (
+        db.query(Resume)
+        .filter(Resume.user_id == user_id)
+        .order_by(Resume.id.desc())
+        .all()
+    )
+    new_path = resume.file_path or resume.stored_filename
+    previous_paths = list(
+        dict.fromkeys(
+            previous.file_path or previous.stored_filename
+            for previous in previous_resumes
+            if (previous.file_path or previous.stored_filename)
+            and (previous.file_path or previous.stored_filename) != new_path
+        )
+    )
+
+    try:
+        if previous_resumes:
+            replacement = previous_resumes[0]
+            replacement.original_filename = resume.original_filename
+            replacement.stored_filename = resume.stored_filename
+            replacement.file_path = resume.file_path
+            replacement.parsed_data = None
+            replacement.status = resume.status
+            replacement.uploaded_at = func.now()
+            for previous in previous_resumes[1:]:
+                db.delete(previous)
+        else:
+            replacement = resume
+            db.add(replacement)
+
+        db.commit()
+        db.refresh(replacement)
+    except Exception:
+        db.rollback()
+        raise
+
+    try:
+        remove_objects(previous_paths)
+    except Exception as error:
+        logger.exception(
+            "Unable to remove previous resume files after replacement for user_id=%s: %s",
+            user_id,
+            error,
+        )
+
+    return replacement
+
+
+def _remove_failed_upload(path: str) -> None:
+    try:
+        remove_object(path)
+    except Exception as error:
+        logger.exception("Unable to remove failed resume upload %s: %s", path, error)
+        raise HTTPException(
+            status_code=503,
+            detail="Resume replacement failed and the uploaded file could not be removed.",
+        ) from error
+
+
+def _save_replacement_resume(db: Session, resume: Resume) -> Resume:
+    uploaded_path = resume.file_path or resume.stored_filename
+    if not uploaded_path:
+        raise HTTPException(status_code=500, detail="Uploaded resume has no storage path.")
+
+    try:
+        return _replace_user_resume(db, resume.user_id, resume)
+    except Exception as error:
+        db.rollback()
+        logger.exception(
+            "Resume replacement failed for user_id=%s: %s",
+            resume.user_id,
+            error,
+        )
+        try:
+            _remove_failed_upload(uploaded_path)
+        except HTTPException:
+            raise
+        if isinstance(error, HTTPException):
+            raise
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to replace the previous resume.",
+        ) from error
+
+
+@router.post("/prepare-upload")
+@router.post("/upload-url", include_in_schema=False)
 def create_resume_upload_url(
     upload: ResumeUploadIntent,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     extension = Path(upload.filename).suffix.lower()
     if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Only PDF and DOCX files are allowed")
 
-    object_key = f"users/{current_user.id}/{uuid4().hex}{extension}"
+    try:
+        user = db.query(User).filter(User.id == current_user.id).first()
+    except SQLAlchemyError:
+        logger.exception(
+            "Unable to verify user record for resume upload, user_id=%s",
+            current_user.id,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to verify your user record. Please retry.",
+        ) from None
+
+    if not user:
+        raise HTTPException(
+            status_code=404,
+            detail="Your user record was not found. Please sign in again.",
+        )
+
+    object_key = f"users/{user.id}/{uuid4().hex}{extension}"
     try:
         token = create_signed_upload_token(object_key)
+    except StorageError as error:
+        logger.warning(
+            "Unable to prepare resume upload for user_id=%s: %s",
+            user.id,
+            error,
+        )
+        raise HTTPException(status_code=503, detail=str(error)) from None
     except Exception:
-        raise HTTPException(status_code=503, detail="Unable to prepare resume upload.") from None
+        logger.exception("Unexpected error preparing resume upload for user_id=%s", user.id)
+        raise HTTPException(
+            status_code=503,
+            detail="Unexpected error preparing the signed resume upload. Check backend logs.",
+        ) from None
 
     return {
         "path": object_key,
         "token": token,
-        "bucket": os.getenv("SUPABASE_STORAGE_BUCKET", "resumes"),
+        "bucket": os.getenv("SUPABASE_STORAGE_BUCKET", "").strip(),
     }
 
 
@@ -92,6 +229,7 @@ def complete_resume_upload(
 
     extension = Path(upload.filename).suffix.lower()
     if extension not in ALLOWED_EXTENSIONS:
+        _remove_failed_upload(upload.path)
         raise HTTPException(status_code=400, detail="Only PDF and DOCX files are allowed")
 
     try:
@@ -99,34 +237,31 @@ def complete_resume_upload(
         if not content or len(content) > MAX_FILE_SIZE or len(content) != upload.size:
             raise HTTPException(status_code=400, detail="Uploaded file size is invalid")
         _validate_file_content(extension, content)
+    except HTTPException:
+        _remove_failed_upload(upload.path)
+        raise
+    except Exception:
+        _remove_failed_upload(upload.path)
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to verify the uploaded resume.",
+        ) from None
 
-        stored_filename = Path(upload.path).name
-        resume = Resume(
-            user_id=current_user.id,
-            original_filename=upload.filename,
-            stored_filename=stored_filename,
-            file_path=upload.path,
-            status="uploaded",
-        )
-        db.add(resume)
-        db.commit()
-        db.refresh(resume)
-        return {
-            "message": "Resume uploaded successfully",
-            "resume_id": resume.id,
-            "user_id": resume.user_id,
-            "filename": resume.original_filename,
-            "status": resume.status,
-        }
-    except Exception as error:
-        db.rollback()
-        try:
-            remove_object(upload.path)
-        except Exception:
-            pass
-        if isinstance(error, HTTPException):
-            raise
-        raise HTTPException(status_code=503, detail="Unable to store resume. Please try again.") from None
+    resume = Resume(
+        user_id=current_user.id,
+        original_filename=upload.filename,
+        stored_filename=Path(upload.path).name,
+        file_path=upload.path,
+        status="uploaded",
+    )
+    resume = _save_replacement_resume(db, resume)
+    return {
+        "message": "Resume uploaded successfully",
+        "resume_id": resume.id,
+        "user_id": resume.user_id,
+        "filename": resume.original_filename,
+        "status": resume.status,
+    }
 
 
 @router.post("/upload")
@@ -195,9 +330,8 @@ def upload_resume(
             status="uploaded"
         )
 
-        db.add(new_resume)
-        db.commit()
-        db.refresh(new_resume)
+        uploaded = False
+        new_resume = _save_replacement_resume(db, new_resume)
 
         return {
             "message": "Resume uploaded successfully",
@@ -207,16 +341,19 @@ def upload_resume(
             "status": new_resume.status
         }
 
-    except Exception as error:
+    except HTTPException:
         db.rollback()
         if uploaded:
-            try:
-                remove_object(stored_filename)
-            except Exception:
-                pass
-        if isinstance(error, HTTPException):
-            raise
-        raise HTTPException(status_code=503, detail="Unable to store resume. Please try again.") from None
+            _remove_failed_upload(stored_filename)
+        raise
+    except Exception:
+        db.rollback()
+        if uploaded:
+            _remove_failed_upload(stored_filename)
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to store or replace the resume.",
+        ) from None
 
     finally:
         file.file.close()
@@ -282,11 +419,113 @@ def analyze_uploaded_resume(
         with tempfile.TemporaryDirectory() as working_dir:
             file_path = Path(working_dir) / (resume.stored_filename or "resume.pdf")
             file_path.write_bytes(download_object(resume.file_path or resume.stored_filename))
-            analysis = analyze_resume(str(file_path))
+            result = ResumeAIEngine().run_pipeline(file_path=file_path, strict_fail=True)
 
-        # Save extracted information in the configured database.
+        resume_section = result["resume_section"]
+        structured_resume = resume_section["structured_resume"].model_dump(mode="json")
+        projects = structured_resume["projects"]
+        project_urls = set()
+        for project in projects:
+            safe_project_links = []
+            for raw_url in project.get("links", []):
+                url = normalize_resume_url(raw_url)
+                if not url:
+                    continue
+                key = _resume_link_key(url)
+                if key not in project_urls:
+                    safe_project_links.append(url)
+                    project_urls.add(key)
+            project["links"] = safe_project_links
+
+        raw_profile_links = (
+            resume_section.get("profile_links") or structured_resume["links"]
+        )
+        profile_links = []
+        seen_profile_links = set()
+        for link in raw_profile_links:
+            if not isinstance(link, dict):
+                continue
+            url = normalize_resume_url(link.get("url"), allow_contact=True)
+            if not url:
+                continue
+            key = _resume_link_key(url)
+            if key in project_urls or key in seen_profile_links:
+                continue
+            label = link.get("label")
+            profile_links.append({
+                "label": label if isinstance(label, str) and label.strip() else "Link",
+                "url": url,
+            })
+            seen_profile_links.add(key)
+        structured_resume["links"] = profile_links
+        for field in ("github_url", "linkedin_url", "portfolio_url"):
+            url = normalize_resume_url(structured_resume.get(field))
+            structured_resume[field] = (
+                url if url and _resume_link_key(url) not in project_urls else None
+            )
+        normalized_skills = (
+            resume_section["normalized_skills"] or structured_resume["skills"]
+        )
+        main_section = result["main_section"]
+        important_features = main_section["important_features"]
+        strengths = important_features.get("key_strengths", [])
+        extracted_links = []
+        seen_extracted_links = set()
+        for raw_url in [
+            *resume_section.get("extracted_links", []),
+            *(link["url"] for link in profile_links),
+        ]:
+            url = normalize_resume_url(raw_url, allow_contact=True)
+            if not url:
+                continue
+            key = _resume_link_key(url)
+            if key not in project_urls and key not in seen_extracted_links:
+                extracted_links.append(url)
+                seen_extracted_links.add(key)
+        main_section_data = {
+            "target_role": main_section["target_role"],
+            "candidate_name": main_section["candidate_name"],
+            "missed_in_resume": main_section["missed_in_resume"],
+            "fix_my_resume": main_section["fix_my_resume"].model_dump(mode="json"),
+            "important_features": important_features,
+        }
+        analysis = {
+            "name": structured_resume["full_name"],
+            "email": structured_resume["email"],
+            "phone": structured_resume["phone"],
+            "location": structured_resume["location"],
+            "skills": normalized_skills,
+            "strengths": strengths,
+            "education": structured_resume["education"],
+            "experience": structured_resume["experience"],
+            "projects": structured_resume["projects"],
+            "certifications": structured_resume["certifications"],
+            "extracted_links": extracted_links,
+            "profile_links": profile_links,
+            "links": profile_links,
+            "github_url": structured_resume["github_url"],
+            "linkedin_url": structured_resume["linkedin_url"],
+            "portfolio_url": structured_resume["portfolio_url"],
+            "ai_analysis": {
+                "char_count": resume_section["char_count"],
+                "strengths": strengths,
+                "extracted_links": extracted_links,
+                "profile_links": profile_links,
+                "links": profile_links,
+                "github_url": structured_resume["github_url"],
+                "linkedin_url": structured_resume["linkedin_url"],
+                "portfolio_url": structured_resume["portfolio_url"],
+                "structured_resume": structured_resume,
+                "skill_groups": [
+                    group.model_dump(mode="json")
+                    for group in resume_section["skill_groups"]
+                ],
+                "normalized_skills": normalized_skills,
+                "main_section": main_section_data,
+            },
+        }
         resume.parsed_data = analysis
-        resume.status = "analyzed"
+        resume.status = "ai_analyzed"
 
         db.commit()
         db.refresh(resume)
@@ -300,7 +539,11 @@ def analyze_uploaded_resume(
 
     except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail="Resume analysis failed.") from None
+        logger.exception("Gemini analysis failed for resume_id=%s", resume_id)
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini resume analysis failed. Please retry.",
+        ) from None
 
 
 @router.get("/{resume_id}/analysis")

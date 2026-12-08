@@ -75,6 +75,11 @@ Fields:
 - Method: GET
 - Endpoint: `/api/resumes/{resume_id}/analysis`
 
+Analysis responses include:
+- `projects`: structured project entries with project-specific repository/demo URLs in `links`
+- `profile_links`: general profile/contact links, separate from project links
+- `extracted_links`: profile/contact URLs only; project URLs remain on their matching projects
+
 ### Save Resume Skills
 - Method: POST
 - Endpoint: `/api/resumes/{resume_id}/save-skills`
@@ -151,6 +156,17 @@ Request:
 ---
 
 ## 6. Job Matching
+
+### Match User with All Jobs
+- Method: GET
+- Endpoint: `/api/matching/{user_id}`
+
+Returns an array with each job's:
+- `job_id`
+- `job_title`
+- `match_percentage`
+- `matching_skills`
+- `missing_skills`
 
 ### Match User with Job
 - Method: GET

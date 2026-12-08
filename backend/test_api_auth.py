@@ -1,16 +1,25 @@
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import object_session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from career_ai import (
+    FixMyResumeResult,
+    ProjectItem,
+    ResumeLinkItem,
+    SkillGroupItem,
+    StructuredResume,
+)
 from database import Base, get_db
-from models import User
+from models import Job, Resume, Skill, User
+from routers.job_matching import router as job_matching_router
 from routers.resumes import router as resumes_router
 from routers.user_skills import router as user_skills_router
 from routers.users import router as users_router
-from security import create_access_token
+from security import create_access_token, get_current_user
+from storage import StorageError
 
 
 @pytest.fixture
@@ -33,6 +42,7 @@ def client_and_users(monkeypatch):
 
     app = FastAPI()
     app.include_router(user_skills_router)
+    app.include_router(job_matching_router)
     app.include_router(resumes_router)
     app.include_router(users_router)
 
@@ -93,6 +103,61 @@ def test_private_route_allows_the_authenticated_owner(client_and_users):
     assert response.json() == []
 
 
+def test_batch_job_matching_returns_scores_for_all_jobs(client_and_users):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+    db = object_session(first_user)
+
+    python = Skill(name="Python")
+    python3 = Skill(name="Python3")
+    react = Skill(name="React")
+    reactjs = Skill(name="ReactJS")
+    sql = Skill(name="SQL")
+    first_user.skills.extend([python3, reactjs])
+    jobs = [
+        Job(
+            title="Full Stack Engineer",
+            company="Example Co",
+            required_skills=[python, react, sql],
+        ),
+        Job(
+            title="Frontend Engineer",
+            company="Example Co",
+            required_skills=[react],
+        ),
+        Job(title="Generalist", company="Example Co"),
+    ]
+    db.add_all(jobs)
+    db.commit()
+    matching_queries = []
+
+    def capture_matching_query(_connection, _cursor, statement, _parameters, _context, _many):
+        if "UNION ALL" in statement.upper():
+            matching_queries.append(statement)
+
+    event.listen(db.get_bind(), "before_cursor_execute", capture_matching_query)
+
+    try:
+        response = client.get(f"/api/matching/{first_user.id}")
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", capture_matching_query)
+
+    assert response.status_code == 200
+    assert len(matching_queries) == 1
+    matches = {match["job_id"]: match for match in response.json()}
+    assert len(matches) == len(jobs)
+    full_stack_match = matches[jobs[0].id]
+    assert full_stack_match["match_percentage"] == 66.67
+    assert full_stack_match["matching_skills"] == ["python", "react"]
+    assert full_stack_match["missing_skills"] == ["sql"]
+    assert matches[jobs[1].id]["match_percentage"] == 100
+    assert matches[jobs[2].id]["match_percentage"] == 0
+
+    single_match = client.get(f"/api/matching/{first_user.id}/{jobs[0].id}")
+    assert single_match.status_code == 200
+    assert single_match.json() == full_stack_match
+
+
 def test_signed_upload_intent_is_authenticated_and_user_scoped(client_and_users, monkeypatch):
     client, first_user, _second_user = client_and_users
     client.cookies.set("careerpath_session", create_access_token(first_user.id))
@@ -112,6 +177,57 @@ def test_signed_upload_intent_is_authenticated_and_user_scoped(client_and_users,
     assert response.json()["bucket"] == "resumes"
 
 
+def test_prepare_upload_reports_missing_supabase_configuration(client_and_users, monkeypatch):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_STORAGE_BUCKET", raising=False)
+
+    response = client.post(
+        "/api/resumes/prepare-upload",
+        json={"filename": "resume.pdf", "size": 32},
+    )
+
+    assert response.status_code == 503
+    assert "SUPABASE_URL" in response.json()["detail"]
+
+
+def test_prepare_upload_reports_missing_user_record(client_and_users):
+    client, _first_user, _second_user = client_and_users
+    client.app.dependency_overrides[get_current_user] = lambda: User(
+        id=999,
+        full_name="Missing User",
+        email="missing@example.com",
+    )
+
+    response = client.post(
+        "/api/resumes/prepare-upload",
+        json={"filename": "resume.pdf", "size": 32},
+    )
+
+    assert response.status_code == 404
+    assert "user record was not found" in response.json()["detail"]
+
+
+def test_prepare_upload_returns_bucket_error_details(client_and_users, monkeypatch):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+
+    def fail_upload(_path):
+        raise StorageError("Supabase Storage bucket 'resumes' was not found or is inaccessible.")
+
+    monkeypatch.setattr("routers.resumes.create_signed_upload_token", fail_upload)
+
+    response = client.post(
+        "/api/resumes/prepare-upload",
+        json={"filename": "resume.pdf", "size": 32},
+    )
+
+    assert response.status_code == 503
+    assert "bucket 'resumes' was not found" in response.json()["detail"]
+
+
 def test_signed_upload_completion_validates_and_records_resume(client_and_users, monkeypatch):
     client, first_user, _second_user = client_and_users
     client.cookies.set("careerpath_session", create_access_token(first_user.id))
@@ -127,6 +243,261 @@ def test_signed_upload_completion_validates_and_records_resume(client_and_users,
 
     assert response.status_code == 200
     assert response.json()["filename"] == "resume.pdf"
+
+
+def test_signed_upload_replaces_previous_resumes_and_storage(client_and_users, monkeypatch):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+    db = object_session(first_user)
+    first_user.resumes.extend([
+        Resume(
+            original_filename="old-one.pdf",
+            stored_filename="old-one.pdf",
+            file_path=f"users/{first_user.id}/old-one.pdf",
+            parsed_data={"skills": ["Python"]},
+            status="analyzed",
+        ),
+        Resume(
+            original_filename="old-two.pdf",
+            stored_filename="old-two.pdf",
+            file_path=f"users/{first_user.id}/old-two.pdf",
+            parsed_data={"skills": ["Java"]},
+            status="analyzed",
+        ),
+    ])
+    db.commit()
+    previous_resume_ids = [
+        resume.id
+        for resume in db.query(Resume)
+        .filter(Resume.user_id == first_user.id)
+        .all()
+    ]
+    content = b"%PDF-test"
+    removed_paths = []
+    monkeypatch.setattr("routers.resumes.download_object", lambda _key: content)
+
+    def remove_previous_files(paths):
+        remaining_ids = [
+            resume.id
+            for resume in db.query(Resume)
+            .filter(Resume.user_id == first_user.id)
+            .all()
+        ]
+        assert remaining_ids == [max(previous_resume_ids)]
+        removed_paths.extend(paths)
+
+    monkeypatch.setattr("routers.resumes.remove_objects", remove_previous_files)
+
+    response = client.post(
+        "/api/resumes/complete-upload",
+        json={
+            "path": f"users/{first_user.id}/new.pdf",
+            "filename": "new.pdf",
+            "size": len(content),
+        },
+    )
+
+    assert response.status_code == 200
+    remaining = db.query(Resume).filter(Resume.user_id == first_user.id).all()
+    assert len(remaining) == 1
+    assert remaining[0].id == max(previous_resume_ids)
+    assert remaining[0].original_filename == "new.pdf"
+    assert remaining[0].parsed_data is None
+    assert set(removed_paths) == {
+        f"users/{first_user.id}/old-one.pdf",
+        f"users/{first_user.id}/old-two.pdf",
+    }
+
+
+def test_resume_replacement_logs_database_and_cleanup_errors(
+    client_and_users,
+    monkeypatch,
+    caplog,
+):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+    monkeypatch.setattr("routers.resumes.download_object", lambda _key: b"%PDF-test")
+
+    def fail_replacement(*_args):
+        raise RuntimeError("resume foreign key constraint failed")
+
+    def fail_cleanup(_path):
+        raise RuntimeError("Supabase rejected object removal")
+
+    monkeypatch.setattr("routers.resumes._replace_user_resume", fail_replacement)
+    monkeypatch.setattr("routers.resumes.remove_object", fail_cleanup)
+
+    response = client.post(
+        "/api/resumes/complete-upload",
+        json={
+            "path": f"users/{first_user.id}/new.pdf",
+            "filename": "new.pdf",
+            "size": len(b"%PDF-test"),
+        },
+    )
+
+    assert response.status_code == 503
+    assert "resume foreign key constraint failed" in caplog.text
+    assert "Supabase rejected object removal" in caplog.text
+
+
+def test_resume_analysis_uses_gemini_skills_for_profile(client_and_users, monkeypatch):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+    db = object_session(first_user)
+    resume = Resume(
+        user_id=first_user.id,
+        original_filename="resume.pdf",
+        stored_filename="resume.pdf",
+        file_path=f"users/{first_user.id}/resume.pdf",
+        status="uploaded",
+    )
+    db.add(resume)
+    db.commit()
+    db.refresh(resume)
+    structured = StructuredResume(
+        full_name="Candidate",
+        email="candidate@example.com",
+        skills=["React"],
+        education=["Computer Science"],
+        links=[
+            ResumeLinkItem(label="GitHub", url="https://github.com/candidate"),
+            ResumeLinkItem(label="LinkedIn", url="https://linkedin.com/in/candidate"),
+            ResumeLinkItem(label="Portfolio", url="https://candidate.example.com"),
+            ResumeLinkItem(label="Email", url="mailto:candidate@example.com"),
+        ],
+        github_url="https://github.com/candidate",
+        linkedin_url="https://linkedin.com/in/candidate",
+        portfolio_url="https://candidate.example.com",
+        projects=[
+            ProjectItem(
+                name="VMWatt",
+                links=[
+                    "https://github.com/candidate/vmwatt",
+                    "javascript://unsafe.example",
+                ],
+            ),
+            ProjectItem(
+                name="KeyLog",
+                links=["https://keylog-demo.vercel.app"],
+            ),
+        ],
+    )
+    strengths = ["Strong React experience", "Clear project ownership"]
+    extracted_links = [
+        "https://github.com/candidate",
+        "https://linkedin.com/in/candidate",
+        "https://candidate.example.com",
+        "https://example.com/publication",
+        "https://github.com/candidate/vmwatt",
+        "https://keylog-demo.vercel.app",
+    ]
+    profile_links = [link.model_dump(mode="json") for link in structured.links]
+    profile_extracted_links = [
+        "https://github.com/candidate",
+        "https://linkedin.com/in/candidate",
+        "https://candidate.example.com",
+        "https://example.com/publication",
+        "mailto:candidate@example.com",
+    ]
+
+    class FakeResumeAIEngine:
+        def run_pipeline(self, file_path, strict_fail):
+            assert strict_fail is True
+            return {
+                "resume_section": {
+                    "char_count": 120,
+                    "extracted_links": extracted_links,
+                    "profile_links": profile_links,
+                    "structured_resume": structured,
+                    "skill_groups": [
+                        SkillGroupItem(category="Frontend", skills=["React"])
+                    ],
+                    "normalized_skills": ["React", "TypeScript"],
+                },
+                "main_section": {
+                    "target_role": None,
+                    "candidate_name": "Candidate",
+                    "missed_in_resume": [],
+                    "fix_my_resume": FixMyResumeResult(),
+                    "important_features": {"key_strengths": strengths},
+                },
+            }
+
+    monkeypatch.setattr("routers.resumes.download_object", lambda _key: b"%PDF-test")
+    monkeypatch.setattr("routers.resumes.ResumeAIEngine", FakeResumeAIEngine)
+
+    response = client.get(f"/api/resumes/{resume.id}/analyze")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ai_analyzed"
+    assert response.json()["analysis"]["skills"] == ["React", "TypeScript"]
+    analysis = response.json()["analysis"]
+    assert analysis["strengths"] == strengths
+    assert analysis["extracted_links"] == profile_extracted_links
+    expected_links = [link.model_dump(mode="json") for link in structured.links]
+    assert analysis["links"] == expected_links
+    assert analysis["github_url"] == "https://github.com/candidate"
+    assert analysis["linkedin_url"] == "https://linkedin.com/in/candidate"
+    assert analysis["portfolio_url"] == "https://candidate.example.com"
+    assert analysis["projects"][0]["name"] == "VMWatt"
+    assert analysis["projects"][0]["links"] == ["https://github.com/candidate/vmwatt"]
+    assert analysis["projects"][1]["links"] == ["https://keylog-demo.vercel.app"]
+    assert analysis["profile_links"] == profile_links
+    assert not {
+        "https://github.com/candidate/vmwatt",
+        "https://keylog-demo.vercel.app",
+    }.intersection(analysis["extracted_links"])
+    db.refresh(resume)
+    assert resume.parsed_data["strengths"] == strengths
+    assert resume.parsed_data["extracted_links"] == profile_extracted_links
+    assert resume.parsed_data["links"] == expected_links
+    assert resume.parsed_data["github_url"] == "https://github.com/candidate"
+    assert resume.parsed_data["linkedin_url"] == "https://linkedin.com/in/candidate"
+    assert resume.parsed_data["portfolio_url"] == "https://candidate.example.com"
+    assert resume.parsed_data["projects"][0]["links"] == ["https://github.com/candidate/vmwatt"]
+    assert resume.parsed_data["profile_links"] == profile_links
+
+    saved_response = client.get(f"/api/resumes/{resume.id}/analysis")
+    assert saved_response.status_code == 200
+    assert saved_response.json()["analysis"]["strengths"] == strengths
+    assert saved_response.json()["analysis"]["extracted_links"] == profile_extracted_links
+
+    save_response = client.post(f"/api/resumes/{resume.id}/save-skills")
+
+    assert save_response.status_code == 200
+    assert save_response.json()["added_skills"] == ["React", "TypeScript"]
+    assert {skill.name for skill in first_user.skills} == {"React", "TypeScript"}
+
+
+def test_gemini_failure_does_not_fall_back_to_keyword_analysis(client_and_users, monkeypatch):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+    db = object_session(first_user)
+    resume = Resume(
+        user_id=first_user.id,
+        original_filename="resume.pdf",
+        stored_filename="resume.pdf",
+        file_path=f"users/{first_user.id}/resume.pdf",
+        status="uploaded",
+    )
+    db.add(resume)
+    db.commit()
+    db.refresh(resume)
+
+    class FailingResumeAIEngine:
+        def run_pipeline(self, **_kwargs):
+            raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr("routers.resumes.download_object", lambda _key: b"%PDF-test")
+    monkeypatch.setattr("routers.resumes.ResumeAIEngine", FailingResumeAIEngine)
+
+    response = client.get(f"/api/resumes/{resume.id}/analyze")
+
+    assert response.status_code == 503
+    db.refresh(resume)
+    assert resume.status == "uploaded"
+    assert resume.parsed_data is None
 
 
 def test_signed_upload_completion_rejects_another_users_path(client_and_users):
