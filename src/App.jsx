@@ -10,7 +10,7 @@ import Profile from './pages/Profile';
 import Improve from './pages/Improve';
 import Learning from './pages/Learning';
 import Applications from './pages/Applications';
-import { careerApi } from './services/api';
+import { careerApi, clearUserDataCache, getCurrentUserId } from './services/api';
 
 function ProtectedPage({ children, user, onLogout }) {
   if (!user) return <Navigate to="/login" replace />;
@@ -73,6 +73,7 @@ export default function App() {
   }, [authLoading]);
 
   const handleLogout = () => {
+    clearUserDataCache(user?.id || getCurrentUserId());
     careerApi.logout().catch(() => null).finally(() => {
       localStorage.removeItem('careerpath_session_active');
       localStorage.removeItem('careerpath_user');

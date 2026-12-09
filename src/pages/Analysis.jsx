@@ -1,6 +1,14 @@
 import { useState, useEffect } from 'react';
-import { CheckCircle2, AlertTriangle, Edit3, Save, Sparkles, RefreshCw } from 'lucide-react';
-import { careerApi, getCurrentUserId } from '../services/api';
+import { CheckCircle2, AlertTriangle, Edit3, ExternalLink, Save, Sparkles, RefreshCw } from 'lucide-react';
+import {
+  careerApi,
+  getCurrentUserId,
+  getStoredResumeMetadata,
+  getUserCachedData,
+  loadLatestResumeAnalysis,
+  setUserCachedData,
+} from '../services/api';
+import { normalizeAtsAssessment, normalizeResumeAnalysis } from '../utils/resumeAnalysisData';
 
 const EMPTY_CANDIDATE = {
   name: '',
@@ -15,81 +23,103 @@ const EMPTY_ANALYSIS = {
   strengths: [],
   missingInfo: [],
   roleCategories: [],
+  extractedLinks: [],
+  atsScore: null,
+  atsScoreBreakdown: [],
 };
 
-export default function Analysis() {
-  const [resumeId, setResumeId] = useState('');
-  const [candidate, setCandidate] = useState(EMPTY_CANDIDATE);
-  const [analysis, setAnalysis] = useState(EMPTY_ANALYSIS);
-  const [editing, setEditing] = useState(false);
-  const [skillsText, setSkillsText] = useState('');
-  const [projectsText, setProjectsText] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [runningAi, setRunningAi] = useState(false);
-  const [error, setError] = useState('');
+const mapBackendData = (parsed = {}, aiData = null) => {
+  const structured = aiData?.structured_resume || parsed;
+  const mainSection = aiData?.main_section || parsed?.main_section;
 
-  // Map backend parsed_data & ai_analysis into UI state
-  const applyBackendData = (parsed = {}, aiData = null) => {
-    const structured = aiData?.structured_resume || parsed;
-    const mainSection = aiData?.main_section;
+  const skills = Array.isArray(structured?.skills)
+    ? structured.skills
+    : Array.isArray(parsed?.skills) ? parsed.skills : [];
+  const rawProjects = structured?.projects || parsed?.projects;
+  const projects = Array.isArray(rawProjects)
+    ? rawProjects.map((project) =>
+        typeof project === 'string' ? project : project.title || project.name || JSON.stringify(project))
+    : [];
 
-    const skills = Array.isArray(structured?.skills)
-      ? structured.skills
-      : Array.isArray(parsed?.skills) ? parsed.skills : [];
-    const rawProjects = structured?.projects || parsed?.projects;
-    const projects = Array.isArray(rawProjects)
-      ? rawProjects.map((p) => (typeof p === 'string' ? p : p.title || p.name || JSON.stringify(p)))
-      : [];
+  const rawEducation = structured?.education || parsed?.education;
+  const education = Array.isArray(rawEducation)
+    ? rawEducation.map((item) =>
+        typeof item === 'string'
+          ? { degree: item, institution: '', year: '' }
+          : {
+              degree: item.degree || item.qualification || '',
+              institution: item.institution || item.college || '',
+              year: item.year || item.graduation_year || '',
+            })
+    : [];
 
-    const rawEdu = structured?.education || parsed?.education;
-    const education = Array.isArray(rawEdu)
-      ? rawEdu.map((e) =>
-          typeof e === 'string'
-            ? { degree: e, institution: '', year: '' }
-            : { degree: e.degree || e.qualification || '', institution: e.institution || e.college || '', year: e.year || e.graduation_year || '' }
-        )
-      : [];
+  const rawExperience = structured?.experience || parsed?.experience;
+  const experience = Array.isArray(rawExperience)
+    ? rawExperience.map((item) =>
+        typeof item === 'string'
+          ? { role: item, company: '', duration: '' }
+          : {
+              role: item.role || item.title || '',
+              company: item.company || item.organization || '',
+              duration: item.duration || item.years || '',
+            })
+    : [];
 
-    const rawExp = structured?.experience || parsed?.experience;
-    const experience = Array.isArray(rawExp)
-      ? rawExp.map((x) =>
-          typeof x === 'string'
-            ? { role: x, company: '', duration: '' }
-            : { role: x.role || x.title || '', company: x.company || x.organization || '', duration: x.duration || x.years || '' }
-        )
-      : [];
+  const rawCertifications = structured?.certifications || parsed?.certifications;
+  const certifications = Array.isArray(rawCertifications)
+    ? rawCertifications
+    : rawCertifications ? [String(rawCertifications)] : [];
 
-    const rawCertifications = structured?.certifications || parsed?.certifications;
-    const certifications = Array.isArray(rawCertifications)
-      ? rawCertifications
-      : rawCertifications ? [String(rawCertifications)] : [];
-
-    setCandidate({
+  return {
+    candidate: {
       name: mainSection?.candidate_name || structured?.name || '',
       education,
       experience,
       projects,
       certifications,
       skills,
-    });
+    },
+    analysis: {
+      ...normalizeResumeAnalysis(parsed, aiData),
+      ...normalizeAtsAssessment(parsed, aiData),
+    },
+  };
+};
 
-    setSkillsText(skills.join(', '));
-    setProjectsText(projects.join(', '));
+export default function Analysis() {
+  const [initialResumeData] = useState(() =>
+    getUserCachedData(getCurrentUserId(), 'resumeAnalysis'));
+  const [initialMappedData] = useState(() =>
+    initialResumeData
+      ? mapBackendData(initialResumeData.analysis, initialResumeData.analysis?.ai_analysis || null)
+      : null);
+  const [resumeId, setResumeId] = useState(() => initialResumeData?.resume?.resume_id || '');
+  const [candidate, setCandidate] = useState(() => initialMappedData?.candidate || EMPTY_CANDIDATE);
+  const [editing, setEditing] = useState(false);
+  const [skillsText, setSkillsText] = useState(() => initialMappedData?.candidate.skills.join(', ') || '');
+  const [projectsText, setProjectsText] = useState(() => initialMappedData?.candidate.projects.join(', ') || '');
+  const [analysis, setAnalysis] = useState(() => initialMappedData?.analysis || EMPTY_ANALYSIS);
+  const [sourceData, setSourceData] = useState(() => initialResumeData?.analysis || {});
+  const [loading, setLoading] = useState(() => !initialResumeData);
+  const [runningAi, setRunningAi] = useState(false);
+  const [error, setError] = useState(() =>
+    initialResumeData && !initialResumeData.resume
+      ? 'No resume uploaded yet. Upload a resume to see your analysis.'
+      : '');
 
-    setAnalysis({
-      strengths: Array.isArray(mainSection?.important_features) ? mainSection.important_features : [],
-      missingInfo: Array.isArray(mainSection?.missed_in_resume) ? mainSection.missed_in_resume : [],
-      roleCategories: mainSection?.target_role ? [mainSection.target_role] : [],
-    });
+  const applyBackendData = (parsed = {}, aiData = null) => {
+    const mapped = mapBackendData(parsed, aiData);
+    setSourceData(parsed);
+    setCandidate(mapped.candidate);
+    setSkillsText(mapped.candidate.skills.join(', '));
+    setProjectsText(mapped.candidate.projects.join(', '));
+    setAnalysis(mapped.analysis);
   };
 
   useEffect(() => {
+    let active = true;
     const loadResumeData = async () => {
-      setLoading(true);
       setError('');
-      setResumeId('');
-      setCandidate(EMPTY_CANDIDATE);
-      setAnalysis(EMPTY_ANALYSIS);
 
       const userId = getCurrentUserId();
       if (!userId) {
@@ -98,27 +128,37 @@ export default function Analysis() {
         return;
       }
 
+      const cachedData = getUserCachedData(userId, 'resumeAnalysis');
+      if (cachedData) {
+        setResumeId(cachedData.resume?.resume_id || '');
+        if (cachedData.resume) applyBackendData(cachedData.analysis, cachedData.analysis?.ai_analysis || null);
+        else setError('No resume uploaded yet. Upload a resume to see your analysis.');
+        setLoading(false);
+        return;
+      }
+
+      setLoading(true);
       try {
-        const listRes = await careerApi.getUserResumes(userId);
-        const resumes = listRes.data?.resumes || [];
-        if (!resumes.length) {
+        const latest = await loadLatestResumeAnalysis(userId);
+        if (!active) return;
+        if (!latest.resume) {
           setError('No resume uploaded yet. Upload a resume to see your analysis.');
           return;
         }
 
-        const activeId = resumes[resumes.length - 1].resume_id;
-        setResumeId(activeId);
-        const res = await careerApi.getResumeAnalysis(activeId);
-        const parsed = res.data?.analysis || {};
-        applyBackendData(parsed, parsed.ai_analysis || null);
+        setResumeId(latest.resume.resume_id);
+        applyBackendData(latest.analysis, latest.analysis.ai_analysis || null);
       } catch (err) {
-        setError(err.response?.data?.detail || 'Could not fetch saved resume analysis.');
+        if (active) setError(err.response?.data?.detail || 'Could not fetch saved resume analysis.');
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
 
-    loadResumeData();
+    void loadResumeData();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleRunGeminiAI = async () => {
@@ -131,7 +171,11 @@ export default function Analysis() {
     try {
       const { data } = await careerApi.analyzeResumeWithAI(resumeId);
       if (data?.ai_analysis) {
-        applyBackendData({}, data.ai_analysis);
+        const updatedSource = { ...sourceData, ai_analysis: data.ai_analysis };
+        const userId = getCurrentUserId();
+        const resume = getStoredResumeMetadata(userId) || { resume_id: resumeId };
+        setUserCachedData(userId, 'resumeAnalysis', { resume, analysis: updatedSource });
+        applyBackendData(updatedSource, data.ai_analysis);
       }
     } catch (err) {
       setError(err.response?.data?.detail || 'Gemini AI analysis failed. Check GEMINI_API_KEY in backend/.env.');
@@ -155,7 +199,7 @@ export default function Analysis() {
   };
 
   return (
-    <div style={{ maxWidth: '960px' }}>
+    <div className="analysis-page">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '22px', flexWrap: 'wrap', gap: '12px' }}>
         <div>
           <h1 style={{ fontSize: '24px', fontWeight: '700', marginBottom: '4px' }}>Resume Analysis</h1>
@@ -187,7 +231,92 @@ export default function Analysis() {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px', marginBottom: '22px' }}>
+      <section
+        className="ai-card"
+        aria-labelledby="ats-score-heading"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '24px',
+          flexWrap: 'wrap',
+          padding: '20px 22px',
+          marginBottom: '20px',
+          background: 'linear-gradient(120deg, rgba(8, 47, 73, 0.72), rgba(30, 27, 75, 0.72))',
+          border: '1px solid rgba(103, 232, 249, 0.24)',
+        }}
+      >
+        <div
+          role="progressbar"
+          aria-label="Estimated ATS readiness score"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={analysis.atsScore ?? undefined}
+          style={{
+            width: '112px',
+            height: '112px',
+            flex: '0 0 112px',
+            display: 'grid',
+            placeItems: 'center',
+            borderRadius: '50%',
+            background: analysis.atsScore === null
+              ? 'rgba(148, 163, 184, 0.2)'
+              : `conic-gradient(#67e8f9 ${analysis.atsScore}%, rgba(148, 163, 184, 0.2) 0)`,
+          }}
+        >
+          <div style={{
+            width: '88px',
+            height: '88px',
+            display: 'grid',
+            placeContent: 'center',
+            textAlign: 'center',
+            borderRadius: '50%',
+            background: '#0b1220',
+          }}>
+            <strong style={{ color: '#f8fafc', fontSize: '29px', lineHeight: 1.1 }}>
+              {analysis.atsScore ?? '—'}
+            </strong>
+            <span style={{ color: '#94a3b8', fontSize: '11px' }}>out of 100</span>
+          </div>
+        </div>
+        <div style={{ flex: '1 1 320px', minWidth: 0 }}>
+          <h2 id="ats-score-heading" style={{ color: '#67e8f9', fontSize: '17px', fontWeight: '700', marginBottom: '4px' }}>
+            ATS Score
+          </h2>
+          <p style={{ color: '#94a3b8', fontSize: '12px', marginBottom: '12px' }}>
+            Estimated resume readiness; not a guarantee of ranking by an applicant tracking system.
+          </p>
+          <div style={{
+            height: '8px',
+            overflow: 'hidden',
+            borderRadius: '999px',
+            background: 'rgba(148, 163, 184, 0.2)',
+            marginBottom: '12px',
+          }}>
+            <div
+              style={{
+                width: `${analysis.atsScore ?? 0}%`,
+                height: '100%',
+                borderRadius: 'inherit',
+                background: 'linear-gradient(90deg, #22d3ee, #818cf8)',
+                transition: 'width 300ms ease',
+              }}
+            />
+          </div>
+          {analysis.atsScoreBreakdown.length ? (
+            <ul style={{ paddingLeft: '18px', margin: 0, color: '#cbd5e1', fontSize: '13px' }}>
+              {analysis.atsScoreBreakdown.map((item, index) => (
+                <li key={`${item}-${index}`} style={{ marginBottom: '4px' }}>{item}</li>
+              ))}
+            </ul>
+          ) : (
+            <p style={{ color: '#94a3b8', fontSize: '13px', margin: 0 }}>
+              ATS feedback is not available yet. Run Gemini AI analysis to generate it.
+            </p>
+          )}
+        </div>
+      </section>
+
+      <div className="analysis-content-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '16px', marginBottom: '22px' }}>
         <div className="ai-card" style={{ padding: '18px' }}>
           <h3 style={{ fontSize: '15px', fontWeight: '700', color: '#67e8f9', marginBottom: '10px' }}>Education</h3>
           {candidate.education.length ? candidate.education.map((edu, idx) => (
@@ -221,7 +350,40 @@ export default function Analysis() {
           ) : (
             <ul style={{ paddingLeft: '18px', fontSize: '14px', color: '#cbd5e1' }}>
               {candidate.projects.length
-                ? candidate.projects.map((proj, i) => <li key={i} style={{ marginBottom: '4px' }}>{proj}</li>)
+                ? candidate.projects.map((proj, i) => {
+                    const project = analysis.projects.find(
+                      (item) => item.name.toLowerCase() === String(proj).toLowerCase(),
+                    );
+                    return (
+                      <li key={i} style={{ marginBottom: '8px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                          <span>{proj}</span>
+                          {project?.links.map((link) => (
+                            <a
+                              key={link.url}
+                              href={link.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '3px 8px',
+                                border: '1px solid rgba(34, 211, 238, 0.35)',
+                                borderRadius: '999px',
+                                background: 'rgba(34, 211, 238, 0.12)',
+                                color: '#67e8f9',
+                                fontSize: '12px',
+                                textDecoration: 'none',
+                              }}
+                            >
+                              {link.label} <ExternalLink size={12} />
+                            </a>
+                          ))}
+                        </div>
+                      </li>
+                    );
+                  })
                 : <li>No projects found.</li>}
             </ul>
           )}
@@ -241,6 +403,30 @@ export default function Analysis() {
             </div>
           )}
         </div>
+
+        <div className="ai-card" style={{ padding: '18px' }}>
+          <h3 style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '15px', fontWeight: '700', color: '#67e8f9', marginBottom: '10px' }}>
+            <ExternalLink size={16} /> Extracted Links
+          </h3>
+          {analysis.extractedLinks.length ? (
+            <ul style={{ paddingLeft: '18px', fontSize: '13px', color: '#cbd5e1' }}>
+              {analysis.extractedLinks.map((link) => (
+                <li key={link.url} style={{ marginBottom: '7px', overflowWrap: 'anywhere' }}>
+                  <a
+                    href={link.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ color: '#67e8f9', textDecoration: 'underline' }}
+                  >
+                    {link.label}: {link.url}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div style={{ fontSize: '13px', color: '#94a3b8' }}>No links found.</div>
+          )}
+        </div>
       </div>
 
       <div className="ai-card" style={{ padding: '22px' }}>
@@ -251,10 +437,10 @@ export default function Analysis() {
           </h2>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '16px' }}>
+        <div className="analysis-assessment-grid">
           <div style={{ background: 'rgba(16, 185, 129, 0.12)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '12px', padding: '14px' }}>
             <div style={{ fontWeight: '700', color: '#6ee7b7', fontSize: '14px', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <CheckCircle2 size={16} /> Strengths
+              <CheckCircle2 size={16} /> Key Strengths
             </div>
             <ul style={{ paddingLeft: '18px', fontSize: '13px', color: '#d1fae5' }}>
               {analysis.strengths.length
@@ -278,11 +464,26 @@ export default function Analysis() {
             <div style={{ fontWeight: '700', color: '#a5b4fc', fontSize: '14px', marginBottom: '8px' }}>
               Suggested Role Categories
             </div>
-            <ul style={{ paddingLeft: '18px', fontSize: '13px', color: '#e0e7ff' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
               {analysis.roleCategories.length
-                ? analysis.roleCategories.map((role, i) => <li key={i} style={{ marginBottom: '4px' }}>{role}</li>)
-                : <li>No role suggestions available yet.</li>}
-            </ul>
+                ? analysis.roleCategories.map((role) => (
+                    <span
+                      key={role}
+                      style={{
+                        border: '1px solid rgba(129, 140, 248, 0.45)',
+                        borderRadius: '999px',
+                        background: 'rgba(99, 102, 241, 0.22)',
+                        color: '#e0e7ff',
+                        padding: '6px 11px',
+                        fontSize: '13px',
+                        fontWeight: '600',
+                      }}
+                    >
+                      {role}
+                    </span>
+                  ))
+                : <span style={{ fontSize: '13px', color: '#94a3b8' }}>No role suggestions available yet.</span>}
+            </div>
           </div>
         </div>
       </div>

@@ -1,5 +1,5 @@
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
 from typing import Optional
 
 
@@ -70,6 +70,11 @@ class SkillResponse(BaseModel):
 
 class UserSkillCreate(BaseModel):
     skill_name: str = Field(min_length=1, max_length=100)
+
+    @field_validator("skill_name", mode="before")
+    @classmethod
+    def trim_skill_name(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 class ApplicationCreate(BaseModel):
     notes: Optional[str] = None

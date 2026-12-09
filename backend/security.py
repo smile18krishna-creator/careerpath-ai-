@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 from fastapi import Depends, HTTPException, status
-from fastapi.security import APIKeyCookie
+from fastapi.security import APIKeyCookie, HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -11,6 +11,7 @@ from models import User
 
 
 session_cookie = APIKeyCookie(name="careerpath_session", auto_error=False)
+bearer_token = HTTPBearer(auto_error=False)
 TOKEN_ISSUER = "careerpath-api"
 TOKEN_AUDIENCE = "careerpath-web"
 TOKEN_LIFETIME = timedelta(hours=8)
@@ -44,17 +45,19 @@ def create_access_token(user_id: int) -> str:
 def get_current_user(
     token: str | None = Depends(session_cookie),
     db: Session = Depends(get_db),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_token),
 ) -> User:
     unauthorized = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Authentication required",
     )
-    if token is None:
+    access_token = token or getattr(credentials, "credentials", None)
+    if access_token is None:
         raise unauthorized
 
     try:
         claims = jwt.decode(
-            token,
+            access_token,
             _secret_key(),
             algorithms=["HS256"],
             audience=TOKEN_AUDIENCE,

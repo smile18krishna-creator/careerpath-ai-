@@ -1,6 +1,14 @@
 import { useState, useEffect } from 'react';
 import { ExternalLink, Plus } from 'lucide-react';
-import { careerApi, getCurrentUserId } from '../services/api';
+import {
+  careerApi,
+  getCurrentUserId,
+  getUserCachedData,
+  loadCachedApplications,
+  loadCachedJobs,
+  loadUserCachedData,
+  setUserCachedData,
+} from '../services/api';
 
 const STATUS_OPTIONS = ['Saved', 'Applied', 'Interview', 'Rejected', 'Accepted'];
 
@@ -17,9 +25,27 @@ const formatStatusLabel = (status = '') => {
   return STATUS_OPTIONS.find((opt) => opt.toLowerCase() === s) || status;
 };
 
+const mapApplications = (appList, jobs) => {
+  const jobsMap = new Map(jobs.map((job) => [job.id, job]));
+  return appList.map((app) => {
+    const job = app.job || jobsMap.get(app.job_id) || {};
+    return {
+      id: app.id,
+      jobId: app.job_id,
+      jobTitle: job.title || 'Job details unavailable',
+      company: job.company || '',
+      applyUrl: job.source_url || '',
+      status: formatStatusLabel(app.status),
+    };
+  });
+};
+
 export default function Applications() {
-  const [applications, setApplications] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const userId = getCurrentUserId();
+  const [initialApplications] = useState(() =>
+    getUserCachedData(userId, 'applicationsPage'));
+  const [applications, setApplications] = useState(() => initialApplications || []);
+  const [loading, setLoading] = useState(() => !initialApplications);
   const [error, setError] = useState('');
   const [jobTitle, setJobTitle] = useState('');
   const [company, setCompany] = useState('');
@@ -29,50 +55,54 @@ export default function Applications() {
   // Fetch saved applications + matching job details from backend
   useEffect(() => {
     const loadApplications = async () => {
+      const cachedApplications = getUserCachedData(userId, 'applicationsPage');
+      if (cachedApplications) {
+        setApplications(cachedApplications);
+        setLoading(false);
+        return;
+      }
+
       setLoading(true);
       setError('');
       try {
-        const [appsRes, jobsRes] = await Promise.all([
-          careerApi.getUserApplications(getCurrentUserId()),
-          careerApi.getJobs(),
-        ]);
-
-        const jobsMap = new Map((jobsRes.data || []).map((j) => [j.id, j]));
-        const appList = appsRes.data || [];
-
-        const mapped = appList.map((app) => {
-          const job = app.job || jobsMap.get(app.job_id) || {};
-          return {
-            id: app.id,
-            jobId: app.job_id,
-            jobTitle: job.title || 'Job details unavailable',
-            company: job.company || '',
-            applyUrl: job.source_url || '',
-            status: formatStatusLabel(app.status),
-          };
+        const mapped = await loadUserCachedData(userId, 'applicationsPage', async () => {
+          const [appList, jobs] = await Promise.all([
+            loadCachedApplications(userId),
+            loadCachedJobs(userId),
+          ]);
+          return mapApplications(appList, jobs);
         });
 
+        if (!active) return;
         setApplications(mapped);
       } catch (err) {
-        setError(err.response?.data?.detail || 'Failed to load applications.');
-        setApplications([]);
+        if (active) {
+          setError(err.response?.data?.detail || 'Failed to load applications.');
+          setApplications([]);
+        }
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
 
-    loadApplications();
-  }, []);
+    let active = true;
+    void loadApplications();
+    return () => {
+      active = false;
+    };
+  }, [userId]);
 
   const handleStatusChange = async (id, newStatus) => {
     setError('');
     try {
       const { data: updatedApplication } = await careerApi.updateApplicationStatus(id, newStatus.toLowerCase());
-      setApplications((current) =>
-        current.map((app) =>
+      setApplications((current) => {
+        const updated = current.map((app) =>
           app.id === id ? { ...app, status: formatStatusLabel(updatedApplication.status) } : app
-        )
-      );
+        );
+        setUserCachedData(userId, 'applicationsPage', updated);
+        return updated;
+      });
     } catch (err) {
       setError(err.response?.data?.detail || 'Failed to update status on server.');
     }
@@ -105,7 +135,11 @@ export default function Applications() {
         status: formatStatusLabel(savedApp.status),
       };
 
-      setApplications((prev) => [newRecord, ...prev]);
+      setApplications((prev) => {
+        const updated = [newRecord, ...prev];
+        setUserCachedData(userId, 'applicationsPage', updated);
+        return updated;
+      });
       setJobTitle('');
       setCompany('');
       setApplyUrl('');
