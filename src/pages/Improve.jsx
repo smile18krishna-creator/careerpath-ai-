@@ -1,6 +1,13 @@
 import { useState, useEffect } from 'react';
 import { Check, Copy, RefreshCw } from 'lucide-react';
-import { careerApi, getCurrentUserId } from '../services/api';
+import {
+  careerApi,
+  getCurrentUserId,
+  getStoredResumeMetadata,
+  getUserCachedData,
+  loadCachedResumeFixes,
+  setUserCachedData,
+} from '../services/api';
 
 // Normalize Member 3's fix_my_resume Pydantic output into UI card items
 function mapFixMyResumeToCards(fixData) {
@@ -67,10 +74,12 @@ function mapFixMyResumeToCards(fixData) {
 }
 
 export default function Improve() {
-  const [resumeId, setResumeId] = useState('');
-  const [items, setItems] = useState([]);
+  const [initialFixes] = useState(() => getUserCachedData(getCurrentUserId(), 'resumeFixes'));
+  const [resumeId, setResumeId] = useState(() => initialFixes?.resume?.resume_id || '');
+  const [items, setItems] = useState(() =>
+    mapFixMyResumeToCards(initialFixes?.aiAnalysis?.main_section?.fix_my_resume));
   const [targetRole, setTargetRole] = useState('');
-  const [loadingAi, setLoadingAi] = useState(true);
+  const [loadingAi, setLoadingAi] = useState(() => !initialFixes);
   const [error, setError] = useState('');
   const [copiedId, setCopiedId] = useState('');
 
@@ -85,17 +94,15 @@ export default function Improve() {
       }
 
       try {
-        const listRes = await careerApi.getUserResumes(userId);
-        const resumes = listRes.data?.resumes || [];
-        if (!resumes.length) {
+        const cachedFixes = await loadCachedResumeFixes(userId);
+        if (!cachedFixes.resume) {
           setError('No resume uploaded yet. Upload a resume to get suggestions.');
           return;
         }
 
-        const activeId = String(resumes[resumes.length - 1].resume_id);
+        const activeId = String(cachedFixes.resume.resume_id);
         setResumeId(activeId);
-        const { data } = await careerApi.getAiResumeAnalysis(activeId);
-        const fixData = data?.ai_analysis?.main_section?.fix_my_resume;
+        const fixData = cachedFixes.aiAnalysis?.main_section?.fix_my_resume;
         setItems(mapFixMyResumeToCards(fixData));
       } catch (err) {
         setError(err.response?.data?.detail || 'Could not load resume suggestions.');
@@ -112,6 +119,8 @@ export default function Improve() {
       setError('No uploaded resume found. Please upload a resume first.');
       return;
     }
+    const userId = getCurrentUserId();
+    const cachedResumeAnalysis = getUserCachedData(userId, 'resumeAnalysis');
     setLoadingAi(true);
     setError('');
     try {
@@ -119,6 +128,22 @@ export default function Improve() {
       const fixData = data?.ai_analysis?.main_section?.fix_my_resume;
       const mapped = mapFixMyResumeToCards(fixData);
       setItems(mapped);
+      setUserCachedData(userId, 'resumeFixes', {
+        resume: getStoredResumeMetadata(userId) || { resume_id: Number(resumeId) },
+        aiAnalysis: data?.ai_analysis || null,
+      });
+      if (cachedResumeAnalysis) {
+        setUserCachedData(userId, 'resumeAnalysis', {
+          ...cachedResumeAnalysis,
+          analysis: {
+            ...cachedResumeAnalysis.analysis,
+            suggested_roles: data?.ai_analysis?.suggested_roles
+              || data?.ai_analysis?.main_section?.important_features?.suggested_roles
+              || cachedResumeAnalysis.analysis?.suggested_roles,
+            ai_analysis: data?.ai_analysis || null,
+          },
+        });
+      }
       if (mapped.length > 0) {
         setError('');
       } else {

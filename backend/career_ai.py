@@ -5,7 +5,7 @@ import sys
 import time
 import webbrowser
 from pathlib import Path
-from typing import List, Literal, Optional, Sequence, Type, TypeVar
+from typing import Any, List, Literal, Optional, Sequence, Type, TypeVar
 from urllib.parse import unquote, urlsplit
 
 import pymupdf
@@ -29,6 +29,126 @@ RETRY_DELAYS = (0.5, 1.0)
 RETRYABLE_CLIENT_CODES = {429, 500, 502, 503, 504}
 
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
+
+
+def _has_content(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict):
+        return any(_has_content(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_content(item) for item in value)
+    return value is not None
+
+
+def calculate_fallback_ats_score(profile: dict) -> tuple[int, List[str]]:
+    ai_analysis = profile.get("ai_analysis")
+    nested_resume = (
+        ai_analysis.get("structured_resume", {})
+        if isinstance(ai_analysis, dict)
+        else {}
+    )
+    if not isinstance(nested_resume, dict):
+        nested_resume = {}
+
+    def values_for(key: str) -> list:
+        values = profile.get(key)
+        if not isinstance(values, list) or not any(_has_content(item) for item in values):
+            values = nested_resume.get(key)
+        return values if isinstance(values, list) else []
+
+    skills = {
+        skill.strip().casefold()
+        for skill in values_for("skills")
+        if isinstance(skill, str) and skill.strip()
+    }
+    experience_count = sum(_has_content(item) for item in values_for("experience"))
+    education_count = sum(_has_content(item) for item in values_for("education"))
+    project_count = sum(_has_content(item) for item in values_for("projects"))
+    certification_count = sum(
+        _has_content(item) for item in values_for("certifications")
+    )
+    contact_count = 0
+    for key in ("email", "phone"):
+        value = profile.get(key)
+        if not _has_content(value):
+            value = nested_resume.get(key)
+        contact_count += _has_content(value)
+
+    score = (
+        min(len(skills), 6) * 5
+        + round(min(experience_count, 3) / 3 * 25)
+        + round(min(education_count, 2) / 2 * 10)
+        + min(project_count, 3) * 5
+        + min(certification_count, 2) * 5
+        + contact_count * 5
+    )
+
+    feedback = [
+        f"Skills: {len(skills)} distinct skill{'' if len(skills) == 1 else 's'} found."
+        if skills else "Add role-relevant skills using terms found in target job descriptions.",
+        "Experience is included; add measurable outcomes where possible."
+        if experience_count else "Add work experience with clear titles and measurable outcomes.",
+        "Education details are present."
+        if education_count else "Add education or relevant training details.",
+        "Projects are included."
+        if project_count else "Include relevant projects with concrete results.",
+        "Contact details are present."
+        if contact_count == 2 else "Include both an email address and phone number.",
+    ]
+    return min(max(score, 0), 100), feedback
+
+
+def ensure_ats_assessment(analysis: dict) -> dict:
+    result = dict(analysis)
+    ai_analysis = result.get("ai_analysis")
+    if not isinstance(ai_analysis, dict):
+        ai_analysis = {}
+    important_features = (
+        ai_analysis.get("main_section", {}).get("important_features", {})
+        if isinstance(ai_analysis.get("main_section"), dict)
+        else {}
+    )
+    if not isinstance(important_features, dict):
+        important_features = {}
+
+    scores = (
+        result.get("ats_score"),
+        ai_analysis.get("ats_score"),
+        important_features.get("ats_score"),
+    )
+    score = next(
+        (
+            candidate
+            for candidate in scores
+            if isinstance(candidate, int)
+            and not isinstance(candidate, bool)
+            and 0 <= candidate <= 100
+        ),
+        None,
+    )
+    breakdowns = (
+        result.get("ats_score_breakdown"),
+        ai_analysis.get("ats_score_breakdown"),
+        important_features.get("ats_score_breakdown"),
+    )
+    breakdown = []
+    for candidate in breakdowns:
+        if not isinstance(candidate, list):
+            continue
+        cleaned = [
+            item.strip()
+            for item in candidate
+            if isinstance(item, str) and item.strip()
+        ]
+        if cleaned:
+            breakdown = cleaned
+            break
+
+    fallback_score, fallback_breakdown = calculate_fallback_ats_score(result)
+    result["ats_score"] = score if score is not None else fallback_score
+    result["ats_score_breakdown"] = breakdown or fallback_breakdown
+    return result
 
 
 def _parse_fallback_models(primary: str, single_fallback: str, multi_env: str) -> List[str]:
@@ -256,6 +376,15 @@ class ResumeAnalysisResult(BaseModel):
     skill_groups: List[SkillGroupItem] = Field(default_factory=list)
     suggested_role_categories: List[str] = Field(default_factory=list)
     normalized_skills: List[str] = Field(default_factory=list)
+    ats_score: int = Field(
+        ge=0,
+        le=100,
+        description="Estimated ATS readiness score from 0 to 100, based only on the supplied profile.",
+    )
+    ats_score_breakdown: List[str] = Field(
+        default_factory=list,
+        description="Short reasons and practical ATS-readiness tips grounded in the supplied profile.",
+    )
 
 
 class ResumeImprovementItem(BaseModel):
@@ -615,6 +744,10 @@ Rules:
 - Identify key strengths, missing or incomplete profile details (check summary, links/GitHub/LinkedIn, measurable outcomes, achievements, responsibilities, contact gaps), logical skill groups,
   suggested target role categories, and a clean deduplicated `normalized_skills` list
   for job matching.
+- Return an estimated `ats_score` as an integer from 0 to 100 and 3-5 concise
+  `ats_score_breakdown` reasons or practical tips, grounded only in the supplied profile.
+- Treat the score as an informational estimate of resume completeness and keyword readiness,
+  not a guarantee of ranking or selection by any applicant tracking system.
 - Do not fabricate experience or qualifications.
 
 STRUCTURED PROFILE:
@@ -636,6 +769,7 @@ STRUCTURED PROFILE:
                 seen.add(key)
                 clean_skills.append(s)
         result.normalized_skills = clean_skills
+        result.ats_score = min(max(result.ats_score, 0), 100)
         return result
 
     def fix_my_resume(
@@ -702,6 +836,12 @@ CANDIDATE PROFILE:
             target_role=target_role,
             strict_fail=strict_fail,
         )
+        ats_assessment = ensure_ats_assessment({
+            **structured.model_dump(mode="json"),
+            "skills": analysis.normalized_skills or structured.skills,
+            "ats_score": getattr(analysis, "ats_score", None),
+            "ats_score_breakdown": getattr(analysis, "ats_score_breakdown", []),
+        })
 
         resume_section = {
             "char_count": len(raw_text),
@@ -722,6 +862,8 @@ CANDIDATE PROFILE:
             "important_features": {
                 "key_strengths": analysis.strengths,
                 "suggested_roles": analysis.suggested_role_categories,
+                "ats_score": ats_assessment["ats_score"],
+                "ats_score_breakdown": ats_assessment["ats_score_breakdown"],
                 "top_skills": analysis.normalized_skills[:10],
                 "total_links": len(structured.links),
                 "total_responsibilities": len(structured.responsibilities),
@@ -734,6 +876,8 @@ CANDIDATE PROFILE:
         return {
             "main_section": main_section,
             "resume_section": resume_section,
+            "ats_score": ats_assessment["ats_score"],
+            "ats_score_breakdown": ats_assessment["ats_score_breakdown"],
         }
 
 

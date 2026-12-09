@@ -145,3 +145,33 @@ body {
   border-color: #67e8f9;
   color: #67e8f9;
 }
+
+.analysis-page {
+  width: 100%;
+  min-width: 0;
+  max-width: 960px;
+}
+
+.analysis-content-grid,
+.analysis-content-grid > * {
+  min-width: 0;
+}
+
+.analysis-assessment-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  width: 100%;
+  min-width: 0;
+}
+
+.analysis-assessment-grid > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 1024px) {
+  .analysis-assessment-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

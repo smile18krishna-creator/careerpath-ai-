@@ -1,10 +1,20 @@
 import { useState, useEffect } from 'react';
 import { Briefcase, MapPin, ExternalLink, BookmarkPlus, CheckCircle2 } from 'lucide-react';
-import { careerApi, getCurrentUserId } from '../services/api';
+import {
+  careerApi,
+  getCurrentUserId,
+  getUserCachedData,
+  loadCachedApplications,
+  loadCachedJobMatches,
+  loadCachedJobs,
+  loadUserCachedData,
+} from '../services/api';
 
 export default function Jobs() {
-  const [jobs, setJobs] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [initialJobs] = useState(() =>
+    getUserCachedData(getCurrentUserId(), 'jobsPage'));
+  const [jobs, setJobs] = useState(() => initialJobs || []);
+  const [loading, setLoading] = useState(() => !initialJobs);
   const [error, setError] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [locationFilter, setLocationFilter] = useState('');
@@ -12,29 +22,52 @@ export default function Jobs() {
   const [savedIds, setSavedIds] = useState([]);
 
   useEffect(() => {
+    let active = true;
     const fetchJobsAndMatches = async () => {
-      setLoading(true);
       setError('');
+      const userId = getCurrentUserId();
+      if (!userId) {
+        setError('Sign in to calculate job match scores.');
+        setLoading(false);
+        return;
+      }
+
+      const cachedJobs = getUserCachedData(userId, 'jobsPage');
+      if (cachedJobs) {
+        setJobs(cachedJobs);
+        setLoading(false);
+        loadCachedApplications(userId)
+          .then((applications) => {
+            if (active) setSavedIds(applications.map((application) => application.job_id));
+          })
+          .catch((requestError) => {
+            console.error('Could not load saved job IDs:', requestError);
+          });
+        return;
+      }
+
+      setLoading(true);
       try {
-        const { data: jobList } = await careerApi.getJobs();
-        if (!jobList || jobList.length === 0) {
-          setJobs([]);
-          return;
-        }
+        const [enrichedJobs, applications] = await Promise.all([
+          loadUserCachedData(userId, 'jobsPage', async () => {
+            const jobList = await loadCachedJobs(userId);
+            if (!jobList.length) return [];
 
-        const userId = getCurrentUserId();
-        if (!userId) {
-          throw new Error('Sign in to calculate job match scores.');
-        }
-
-        const enrichedJobs = await Promise.all(
-          jobList.map(async (job) => {
+            let matches = [];
+            let batchMatchError = '';
             try {
-              const { data: match } = await careerApi.matchJob(userId, job.id);
-              const matched = match.matching_skills || [];
-              const missing = match.missing_skills || [];
+              matches = await loadCachedJobMatches(userId);
+            } catch (err) {
+              batchMatchError = err.response?.data?.detail || 'Match scores are unavailable.';
+            }
+            const matchesByJobId = new Map(matches.map((match) => [match.job_id, match]));
+
+            const enriched = jobList.map((job) => {
+              const match = matchesByJobId.get(job.id);
+              const matched = match?.matching_skills || [];
+              const missing = match?.missing_skills || [];
               const totalReq = matched.length + missing.length;
-              const matchScore = Number.isFinite(match.match_percentage)
+              const matchScore = Number.isFinite(match?.match_percentage)
                 ? Math.round(match.match_percentage)
                 : null;
 
@@ -50,44 +83,40 @@ export default function Jobs() {
                 matchScore,
                 matchedSkills: matched,
                 missingSkills: missing,
-                matchError: matchScore === null ? 'Match score unavailable.' : '',
+                matchError: matchScore === null
+                  ? batchMatchError || 'Match score unavailable.'
+                  : '',
                 reasons: [
                   ...(totalReq > 0 ? [`Matches ${matched.length} of ${totalReq} required skills`] : []),
                   ...(job.description ? [job.description.slice(0, 90) + (job.description.length > 90 ? '...' : '')] : []),
                 ],
               };
-            } catch (err) {
-              return {
-                id: job.id,
-                title: job.title,
-                company: job.company,
-                location: job.location || 'Not specified',
-                workMode: job.job_type || 'Not specified',
-                source: job.source || 'CareerPath',
-                date: job.created_at ? job.created_at.slice(0, 10) : 'Date unavailable',
-                applyUrl: job.source_url || '',
-                matchScore: null,
-                matchedSkills: [],
-                missingSkills: [],
-                reasons: [],
-                matchError: err.response?.data?.detail || 'Match score unavailable.',
-              };
-            }
-          })
-        );
+            });
 
-        // Sort highest match score first
-        enrichedJobs.sort((a, b) => b.matchScore - a.matchScore);
-        setJobs(enrichedJobs);
+            enriched.sort((a, b) => (b.matchScore ?? -1) - (a.matchScore ?? -1));
+            return enriched;
+          }),
+          loadCachedApplications(userId),
+        ]);
+
+        if (active) {
+          setJobs(enrichedJobs);
+          setSavedIds(applications.map((application) => application.job_id));
+        }
       } catch (err) {
-        setError(err.response?.data?.detail || 'Failed to load jobs from backend.');
-        setJobs([]);
+        if (active) {
+          setError(err.response?.data?.detail || 'Failed to load jobs from backend.');
+          setJobs([]);
+        }
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
 
-    fetchJobsAndMatches();
+    void fetchJobsAndMatches();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const filteredJobs = jobs.filter((job) => {

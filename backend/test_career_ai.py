@@ -8,8 +8,10 @@ from career_ai import (
     FixMyResumeResult,
     ProjectItem,
     ResumeAIEngine,
+    ResumeAnalysisResult,
     ResumeLinkItem,
     StructuredResume,
+    calculate_fallback_ats_score,
 )
 
 
@@ -142,6 +144,26 @@ def test_fix_my_resume_propagates_gemini_failure_by_default():
         engine.fix_my_resume(StructuredResume())
 
 
+def test_ats_score_schema_and_fallback_for_legacy_resume_data():
+    result = ResumeAnalysisResult(
+        ats_score=82,
+        ats_score_breakdown=["Clear skills section"],
+    )
+    assert result.ats_score == 82
+    assert result.ats_score_breakdown == ["Clear skills section"]
+
+    score, breakdown = calculate_fallback_ats_score({
+        "skills": ["Python", "SQL", "Python"],
+        "experience": [{"role": "Analyst"}],
+        "education": ["Statistics"],
+        "projects": [{"name": "Forecasting"}],
+        "email": "candidate@example.com",
+    })
+    assert score == 33
+    assert any("distinct skills" in item for item in breakdown)
+    assert any("phone number" in item for item in breakdown)
+
+
 def test_pipeline_separates_project_links_from_profile_links(monkeypatch):
     profile_github = "https://github.com/candidate"
     linkedin = "https://linkedin.com/in/candidate"
@@ -196,7 +218,7 @@ def test_pipeline_separates_project_links_from_profile_links(monkeypatch):
         lambda _resume: SimpleNamespace(
             missing_information=[],
             strengths=[],
-            suggested_role_categories=[],
+            suggested_role_categories=["Frontend Engineer", "UI Engineer"],
             normalized_skills=["Python"],
             skill_groups=[],
         ),
@@ -228,6 +250,12 @@ def test_pipeline_separates_project_links_from_profile_links(monkeypatch):
         portfolio,
         "mailto:candidate@example.com",
     }
+    assert result["main_section"]["important_features"]["suggested_roles"] == [
+        "Frontend Engineer",
+        "UI Engineer",
+    ]
+    assert 0 <= result["ats_score"] <= 100
+    assert result["ats_score_breakdown"]
     assert set(result["resume_section"]["extracted_links"]) == {
         link["url"] for link in profile_links
     }

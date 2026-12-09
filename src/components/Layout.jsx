@@ -17,26 +17,27 @@ const navItems = [
   { to: '/resume', label: 'Resume Upload', icon: FileUp },
   { to: '/analysis', label: 'Resume Analysis', icon: BarChart3 },
   { to: '/jobs', label: 'Job Discovery', icon: Briefcase },
-  { to: '/profile', label: 'Profile & GitHub', icon: UserCheck },
   { to: '/improve', label: 'Fix My Resume', icon: Sparkles },
   { to: '/learning', label: 'Skill Gaps & Plan', icon: Target },
   { to: '/applications', label: 'Applications', icon: ClipboardList },
+  { to: '/profile', label: 'Profile & GitHub', icon: UserCheck },
 ];
 
 export default function Layout({ user, onLogout, children }) {
   const navigate = useNavigate();
 
   const handleLogout = () => {
-    localStorage.removeItem('careerpath_user');
     onLogout();
     navigate('/login');
   };
 
   return (
-    <div style={{ display: 'flex', minHeight: '100vh' }}>
+    <div style={{ display: 'flex', width: '100%', height: '100vh', overflow: 'hidden' }}>
       <aside
         style={{
           width: '256px',
+          height: '100%',
+          overflowY: 'auto',
           background: 'rgba(12, 18, 31, 0.96)',
           borderRight: '1px solid rgba(129, 140, 248, 0.26)',
           padding: '22px 14px',
@@ -111,7 +112,18 @@ export default function Layout({ user, onLogout, children }) {
         </div>
       </aside>
 
-      <main style={{ flex: 1, padding: '30px 34px', overflowY: 'auto' }}>{children}</main>
+      <main
+        style={{
+          flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+          padding: '30px 34px',
+          overflowY: 'auto',
+          overflowX: 'hidden',
+        }}
+      >
+        {children}
+      </main>
     </div>
   );
 }

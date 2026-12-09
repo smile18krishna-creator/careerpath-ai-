@@ -6,7 +6,7 @@ import tempfile
 
 from database import get_db
 from models import Resume, User
-from career_ai import ResumeAIEngine
+from career_ai import ResumeAIEngine, ensure_ats_assessment
 from security import get_current_user
 from storage import download_object
 
@@ -47,11 +47,28 @@ def analyze_resume_with_ai(
                 strict_fail=True,
             )
 
+        raw_suggested_roles = result["main_section"]["important_features"].get(
+            "suggested_roles", []
+        )
+        suggested_roles = [
+            role.strip()
+            for role in raw_suggested_roles
+            if isinstance(role, str) and role.strip()
+        ] if isinstance(raw_suggested_roles, list) else []
+        ats_assessment = ensure_ats_assessment({
+            **result["resume_section"]["structured_resume"].model_dump(mode="json"),
+            "ats_score": result.get("ats_score"),
+            "ats_score_breakdown": result.get("ats_score_breakdown"),
+        })
+
         # Convert Pydantic results into JSON
         ai_result = {
             "char_count": result["resume_section"]["char_count"],
             "extracted_links": result["resume_section"]["extracted_links"],
             "structured_resume": result["resume_section"]["structured_resume"].model_dump(),
+            "suggested_roles": suggested_roles,
+            "ats_score": ats_assessment["ats_score"],
+            "ats_score_breakdown": ats_assessment["ats_score_breakdown"],
             "main_section": {
                 "target_role": result["main_section"]["target_role"],
                 "candidate_name": result["main_section"]["candidate_name"],
@@ -61,9 +78,12 @@ def analyze_resume_with_ai(
             }
         }
 
-                # Save AI results
+        # Save AI results
         resume.parsed_data = {
             **(resume.parsed_data or {}),
+            "suggested_roles": ai_result["suggested_roles"],
+            "ats_score": ai_result["ats_score"],
+            "ats_score_breakdown": ai_result["ats_score_breakdown"],
             "ai_analysis": ai_result
         }
 

@@ -1,79 +1,117 @@
 import { useState, useEffect } from 'react';
 import { CheckCircle2, AlertCircle, BookOpen, ExternalLink } from 'lucide-react';
-import { careerApi, getCurrentUserId } from '../services/api';
+import {
+  getCurrentUserId,
+  getUserCachedData,
+  loadCachedJobs,
+  loadCachedLearningRecommendations,
+  loadCachedSkillGap,
+  setUserCachedData,
+} from '../services/api';
+
+const learningCacheKey = (jobId) => `learning:${jobId}`;
+
+const mapLearningData = (gapData, learnData) => ({
+  presentSkills: gapData.current_skills || [],
+  missingSkills: gapData.missing_skills || [],
+  completionPct: gapData.completion_percentage ?? null,
+  plan: (learnData.recommendations || []).map((rec) => ({
+    skill: rec.skill,
+    priority: rec.level || '',
+    resource: rec.topic || '',
+    steps: [rec.next_step].filter(Boolean),
+    links: Array.isArray(rec.resources) ? rec.resources : [],
+  })),
+});
+
+const EMPTY_LEARNING = {
+  presentSkills: [],
+  missingSkills: [],
+  completionPct: null,
+  plan: [],
+};
 
 export default function Learning() {
-  const [jobs, setJobs] = useState([]);
-  const [selectedJobId, setSelectedJobId] = useState('');
-  const [presentSkills, setPresentSkills] = useState([]);
-  const [missingSkills, setMissingSkills] = useState([]);
-  const [completionPct, setCompletionPct] = useState(null);
-  const [plan, setPlan] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const userId = getCurrentUserId();
+  const [initialJobs] = useState(() => getUserCachedData(userId, 'jobs') || []);
+  const [jobs, setJobs] = useState(initialJobs);
+  const [selectedJobId, setSelectedJobId] = useState(() =>
+    initialJobs.length ? String(initialJobs[0].id) : '');
+  const [initialLearning] = useState(() =>
+    selectedJobId ? getUserCachedData(userId, learningCacheKey(selectedJobId)) : undefined);
+  const [loadedLearning, setLoadedLearning] = useState(() => ({
+    jobId: selectedJobId,
+    data: initialLearning,
+    loaded: Boolean(initialLearning),
+  }));
+  const [loadingRequest, setLoadingRequest] = useState(false);
   const [error, setError] = useState('');
+  const cachedLearning = selectedJobId
+    ? getUserCachedData(userId, learningCacheKey(selectedJobId))
+    : undefined;
+  const currentLearning = cachedLearning
+    || (loadedLearning.jobId === selectedJobId && loadedLearning.loaded
+      ? loadedLearning.data
+      : EMPTY_LEARNING);
+  const { presentSkills, missingSkills, completionPct, plan } = currentLearning || EMPTY_LEARNING;
+  const loading = loadingRequest && !cachedLearning
+    && !(loadedLearning.jobId === selectedJobId && loadedLearning.loaded);
 
   // 1. Fetch available jobs for target role selection
   useEffect(() => {
+    let active = true;
     const loadJobs = async () => {
       try {
-        const { data } = await careerApi.getJobs();
-        const jobList = Array.isArray(data) ? data : [];
+        const jobList = await loadCachedJobs(userId);
+        if (!active) return;
         setJobs(jobList);
-        setSelectedJobId(jobList.length ? String(jobList[0].id) : '');
+        setSelectedJobId((current) => current || (jobList.length ? String(jobList[0].id) : ''));
       } catch (err) {
-        setError(err.response?.data?.detail || 'Failed to load target jobs.');
+        if (active) setError(err.response?.data?.detail || 'Failed to load target jobs.');
       }
     };
-    loadJobs();
-  }, []);
+    void loadJobs();
+    return () => {
+      active = false;
+    };
+  }, [userId]);
 
   // 2. Fetch real skill gaps & learning plan whenever target job changes
   useEffect(() => {
     if (!selectedJobId) return;
 
+    const cachedData = getUserCachedData(userId, learningCacheKey(selectedJobId));
+    if (cachedData) return;
+
+    let active = true;
     const loadGapAndLearning = async () => {
-      setLoading(true);
+      setLoadingRequest(true);
       setError('');
       try {
-        const userId = getCurrentUserId();
         if (!userId) throw new Error('Sign in to view skill gaps and learning recommendations.');
         const [gapRes, learnRes] = await Promise.all([
-          careerApi.getSkillGap(userId, selectedJobId),
-          careerApi.getLearningRecommendations(userId, selectedJobId),
+          loadCachedSkillGap(userId, selectedJobId),
+          loadCachedLearningRecommendations(userId, selectedJobId),
         ]);
 
-        const gapData = gapRes.data;
-        const learnData = learnRes.data;
-
-        setPresentSkills(gapData.current_skills || []);
-        setMissingSkills(gapData.missing_skills || []);
-        setCompletionPct(gapData.completion_percentage ?? null);
-
-        const recs = (learnData.recommendations || []).map((rec) => {
-          const resourceLinks = Array.isArray(rec.resources) ? rec.resources : [];
-          return {
-            skill: rec.skill,
-            priority: rec.level || '',
-            resource: rec.topic || '',
-            steps: [rec.next_step].filter(Boolean),
-            links: resourceLinks,
-          };
-        });
-
-        setPlan(recs);
+        const result = mapLearningData(gapRes, learnRes);
+        setUserCachedData(userId, learningCacheKey(selectedJobId), result);
+        if (!active) return;
+        setLoadedLearning({ jobId: selectedJobId, data: result, loaded: true });
       } catch (err) {
-        setPresentSkills([]);
-        setMissingSkills([]);
-        setCompletionPct(null);
-        setPlan([]);
+        if (!active) return;
+        setLoadedLearning({ jobId: selectedJobId, data: EMPTY_LEARNING, loaded: true });
         setError(err.response?.data?.detail || err.message || 'Failed to load skill gaps and learning recommendations.');
       } finally {
-        setLoading(false);
+        if (active) setLoadingRequest(false);
       }
     };
 
-    loadGapAndLearning();
-  }, [selectedJobId]);
+    void loadGapAndLearning();
+    return () => {
+      active = false;
+    };
+  }, [selectedJobId, userId]);
 
   return (
     <div style={{ maxWidth: '940px' }}>
@@ -96,7 +134,10 @@ export default function Learning() {
             </label>
             <select
               value={selectedJobId}
-              onChange={(e) => setSelectedJobId(e.target.value)}
+              onChange={(e) => {
+                setError('');
+                setSelectedJobId(e.target.value);
+              }}
               className="ai-input"
             >
               {jobs.map((j) => (

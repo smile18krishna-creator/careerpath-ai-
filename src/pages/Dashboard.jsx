@@ -1,7 +1,17 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { FileCheck2, Briefcase, Target, ClipboardList, ArrowRight, Sparkles } from 'lucide-react';
-import { careerApi, getCurrentUserId } from '../services/api';
+import {
+  getCurrentUserId,
+  getUserCachedData,
+  loadCachedApplications,
+  loadCachedJobMatches,
+  loadCachedJobs,
+  loadCachedSkillGap,
+  loadLatestResumeAnalysis,
+  loadLatestResumeMetadata,
+  loadUserCachedData,
+} from '../services/api';
 
 const EMPTY_DASHBOARD = {
   candidateName: '',
@@ -16,11 +26,14 @@ const EMPTY_DASHBOARD = {
 };
 
 export default function Dashboard({ user }) {
-  const [data, setData] = useState(EMPTY_DASHBOARD);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [initialDashboard] = useState(() =>
+    getUserCachedData(user?.id || getCurrentUserId(), 'dashboard'));
+  const [data, setData] = useState(() => initialDashboard?.data || EMPTY_DASHBOARD);
+  const [loading, setLoading] = useState(() => !initialDashboard);
+  const [error, setError] = useState(() => initialDashboard?.error || '');
 
   useEffect(() => {
+    let active = true;
     const loadDashboard = async () => {
       const userId = user?.id || getCurrentUserId();
       if (!userId) {
@@ -29,125 +42,133 @@ export default function Dashboard({ user }) {
         return;
       }
 
+      const cachedDashboard = getUserCachedData(userId, 'dashboard');
+      if (cachedDashboard) {
+        setData(cachedDashboard.data);
+        setError(cachedDashboard.error);
+        setLoading(false);
+        return;
+      }
+
       setLoading(true);
       setError('');
       try {
-        const [resumesRes, jobsRes, appsRes] = await Promise.all([
-          careerApi.getUserResumes(userId),
-          careerApi.getJobs(),
-          careerApi.getUserApplications(userId),
-        ]);
+        const result = await loadUserCachedData(userId, 'dashboard', async () => {
+          const [latestResume, jobList, appList] = await Promise.all([
+            loadLatestResumeMetadata(userId),
+            loadCachedJobs(userId),
+            loadCachedApplications(userId),
+          ]);
 
-        const resumes = resumesRes.data?.resumes || [];
-        const jobList = jobsRes.data || [];
-        const appList = appsRes.data || [];
-
-        // 1. Latest resume skills & status
-        let resumeStatus = 'Not Uploaded';
-        let skillsCount = 0;
-        let extractedSkills = [];
-
-        if (resumes.length > 0) {
-          const latestResume = resumes[resumes.length - 1];
-          resumeStatus = ['analyzed', 'ai_analyzed'].includes(latestResume.status)
-            ? 'Analyzed'
-            : 'Uploaded';
-          try {
-            const analysisRes = await careerApi.getResumeAnalysis(latestResume.resume_id);
-            const parsed = analysisRes.data?.analysis || {};
-            extractedSkills = parsed.skills || parsed.ai_analysis?.structured_resume?.skills || [];
-            skillsCount = extractedSkills.length;
-          } catch {
-            // Resume uploaded but analysis not ready yet
-          }
-        }
-
-        // 2. Live job match scores (only if jobs exist in DB)
-        let rankedJobs = [];
-        let missingCount = 0;
-        let priorityGaps = [];
-        let skillGapLoaded = false;
-
-        if (jobList.length > 0) {
-          const matchedJobs = await Promise.all(
-            jobList.map(async (job) => {
-              try {
-                const { data: match } = await careerApi.matchJob(userId, job.id);
-                const matchScore = Number.isFinite(match.match_percentage)
-                  ? Math.round(match.match_percentage)
-                  : null;
-                return {
-                  id: job.id,
-                  title: job.title,
-                  company: job.company,
-                  location: job.location || 'Not specified',
-                  matchScore,
-                };
-              } catch {
-                return {
-                  id: job.id,
-                  title: job.title,
-                  company: job.company,
-                  location: job.location || 'Not specified',
-                  matchScore: null,
-                };
-              }
-            })
-          );
-
-          matchedJobs.sort((a, b) => (b.matchScore ?? -1) - (a.matchScore ?? -1));
-          rankedJobs = matchedJobs.slice(0, 3);
-
-          // 3. Skill gaps against top matched job (only if resume is uploaded)
-          if (resumes.length > 0 && rankedJobs[0]) {
+          let resumeStatus = 'Not Uploaded';
+          let extractedSkills = [];
+          if (latestResume) {
+            resumeStatus = ['analyzed', 'ai_analyzed'].includes(latestResume.status)
+              ? 'Analyzed'
+              : 'Uploaded';
             try {
-              const { data: gap } = await careerApi.getSkillGap(userId, rankedJobs[0].id);
-              missingCount = gap.skill_gap_count ?? 0;
-              priorityGaps = (gap.missing_skills || []).slice(0, 3);
-              skillGapLoaded = true;
-            } catch {
-              missingCount = 0;
-              priorityGaps = [];
+              const latestAnalysis = await loadLatestResumeAnalysis(userId);
+              const parsed = latestAnalysis.analysis || {};
+              extractedSkills = parsed.skills || parsed.ai_analysis?.structured_resume?.skills || [];
+            } catch (analysisError) {
+              console.warn('Resume analysis is not available for dashboard stats yet.', analysisError);
             }
           }
-        }
+          const skillsCount = extractedSkills.length;
 
-        // 4. Dynamic skill readiness bars (only when resume skills exist)
-        const skillBars = [];
-        if (extractedSkills.length > 0) {
-          skillBars.push({ name: 'Core Extracted Skills', pct: Math.min(100, skillsCount * 12) });
-        }
-        const topJob = rankedJobs.find((job) => job.matchScore !== null);
-        if (topJob) skillBars.push({ name: 'Top Role Match Readiness', pct: topJob.matchScore });
-        if (skillGapLoaded) {
-          skillBars.push({ name: 'Skill Gap Coverage', pct: Math.max(0, 100 - missingCount * 15) });
-        }
+          let rankedJobs = [];
+          let missingCount = 0;
+          let priorityGaps = [];
+          let skillGapLoaded = false;
+          let matchError = '';
 
-        setData({
-          candidateName: user?.name || 'Candidate',
-          resumeStatus,
-          skillsCount,
-          priorityGaps,
-          missingCount,
-          skillGapLoaded,
-          applicationsCount: appList.length,
-          jobs: rankedJobs,
-          skillBars,
+          if (jobList.length > 0) {
+            let matches = [];
+            try {
+              matches = await loadCachedJobMatches(userId);
+            } catch (matchRequestError) {
+              console.error('Failed to load batch job matches:', matchRequestError);
+              matchError = matchRequestError.response?.data?.detail || 'Match scores are unavailable.';
+            }
+
+            const matchesByJobId = new Map(matches.map((match) => [match.job_id, match]));
+            const matchedJobs = jobList.map((job) => {
+              const match = matchesByJobId.get(job.id);
+              return {
+                id: job.id,
+                title: job.title,
+                company: job.company,
+                location: job.location || 'Not specified',
+                matchScore: Number.isFinite(match?.match_percentage)
+                  ? Math.round(match.match_percentage)
+                  : null,
+              };
+            });
+
+            matchedJobs.sort((a, b) => (b.matchScore ?? -1) - (a.matchScore ?? -1));
+            rankedJobs = matchedJobs.slice(0, 3);
+
+            if (latestResume && rankedJobs[0]?.matchScore !== null) {
+              try {
+                const gap = await loadCachedSkillGap(userId, rankedJobs[0].id);
+                missingCount = gap.skill_gap_count ?? 0;
+                priorityGaps = (gap.missing_skills || []).slice(0, 3);
+                skillGapLoaded = true;
+              } catch {
+                missingCount = 0;
+                priorityGaps = [];
+              }
+            }
+          }
+
+          const skillBars = [];
+          if (extractedSkills.length > 0) {
+            skillBars.push({ name: 'Core Extracted Skills', pct: Math.min(100, skillsCount * 12) });
+          }
+          const topJob = rankedJobs.find((job) => job.matchScore !== null);
+          if (topJob) skillBars.push({ name: 'Top Role Match Readiness', pct: topJob.matchScore });
+          if (skillGapLoaded) {
+            skillBars.push({ name: 'Skill Gap Coverage', pct: Math.max(0, 100 - missingCount * 15) });
+          }
+
+          return {
+            data: {
+              candidateName: user?.name || 'Candidate',
+              resumeStatus,
+              skillsCount,
+              priorityGaps,
+              missingCount,
+              skillGapLoaded,
+              applicationsCount: appList.length,
+              jobs: rankedJobs,
+              skillBars,
+            },
+            error: matchError,
+          };
         });
+        if (active) {
+          setData(result.data);
+          setError(result.error);
+        }
       } catch (err) {
         console.error('Failed to load live dashboard data:', err);
-        setError(err.response?.data?.detail || 'Could not load live dashboard data.');
-        setData({
-          ...EMPTY_DASHBOARD,
-          candidateName: user?.name || 'Candidate',
-        });
+        if (active) {
+          setError(err.response?.data?.detail || 'Could not load live dashboard data.');
+          setData({
+            ...EMPTY_DASHBOARD,
+            candidateName: user?.name || 'Candidate',
+          });
+        }
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
 
-    loadDashboard();
-  }, [user]);
+    void loadDashboard();
+    return () => {
+      active = false;
+    };
+  }, [user?.id, user?.name]);
 
   const topJob = data.jobs.find((job) => job.matchScore !== null);
   const topMatch = topJob?.matchScore ?? 0;

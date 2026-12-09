@@ -12,7 +12,7 @@ from sqlalchemy.sql import func
 from pathlib import Path
 from uuid import uuid4
 
-from career_ai import ResumeAIEngine, normalize_resume_url
+from career_ai import ResumeAIEngine, ensure_ats_assessment, normalize_resume_url
 from database import get_db
 from models import Resume, User, Skill
 from security import get_current_user, require_owner
@@ -489,6 +489,12 @@ def analyze_uploaded_resume(
             "fix_my_resume": main_section["fix_my_resume"].model_dump(mode="json"),
             "important_features": important_features,
         }
+        raw_suggested_roles = important_features.get("suggested_roles", [])
+        suggested_roles = [
+            role.strip()
+            for role in raw_suggested_roles
+            if isinstance(role, str) and role.strip()
+        ] if isinstance(raw_suggested_roles, list) else []
         analysis = {
             "name": structured_resume["full_name"],
             "email": structured_resume["email"],
@@ -496,6 +502,7 @@ def analyze_uploaded_resume(
             "location": structured_resume["location"],
             "skills": normalized_skills,
             "strengths": strengths,
+            "suggested_roles": suggested_roles,
             "education": structured_resume["education"],
             "experience": structured_resume["experience"],
             "projects": structured_resume["projects"],
@@ -509,6 +516,7 @@ def analyze_uploaded_resume(
             "ai_analysis": {
                 "char_count": resume_section["char_count"],
                 "strengths": strengths,
+                "suggested_roles": suggested_roles,
                 "extracted_links": extracted_links,
                 "profile_links": profile_links,
                 "links": profile_links,
@@ -524,6 +532,17 @@ def analyze_uploaded_resume(
                 "main_section": main_section_data,
             },
         }
+        analysis["ats_score"] = result.get(
+            "ats_score", important_features.get("ats_score")
+        )
+        analysis["ats_score_breakdown"] = result.get(
+            "ats_score_breakdown", important_features.get("ats_score_breakdown")
+        )
+        analysis = ensure_ats_assessment(analysis)
+        analysis["ai_analysis"]["ats_score"] = analysis["ats_score"]
+        analysis["ai_analysis"]["ats_score_breakdown"] = analysis[
+            "ats_score_breakdown"
+        ]
         resume.parsed_data = analysis
         resume.status = "ai_analyzed"
 
@@ -570,11 +589,12 @@ def get_resume_analysis(
             detail="Resume has not been analysed yet"
         )
 
+    analysis = ensure_ats_assessment(resume.parsed_data)
     return {
         "resume_id": resume.id,
         "filename": resume.original_filename,
         "status": resume.status,
-        "analysis": resume.parsed_data
+        "analysis": analysis
     }
 
 @router.post("/{resume_id}/save-skills")

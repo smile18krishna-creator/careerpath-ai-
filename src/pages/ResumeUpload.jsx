@@ -1,17 +1,45 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FileUp, CheckCircle2, AlertCircle, FileText } from 'lucide-react';
-import { careerApi } from '../services/api';
+import {
+  careerApi,
+  getCurrentUserId,
+  getStoredResumeMetadata,
+  loadLatestResumeMetadata,
+  setStoredResumeMetadata,
+} from '../services/api';
 import { supabaseStorage, SUPABASE_STORAGE_BUCKET } from '../services/supabase';
 
 export default function ResumeUpload() {
   const navigate = useNavigate();
+  const userId = getCurrentUserId();
+  const [currentResume, setCurrentResume] = useState(() => getStoredResumeMetadata(userId));
   const [file, setFile] = useState(null);
   const [progress, setProgress] = useState(0);
   const [statusText, setStatusText] = useState('');
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+
+  useEffect(() => {
+    if (!userId) return undefined;
+    let active = true;
+
+    loadLatestResumeMetadata(userId)
+      .then((resume) => {
+        if (active) setCurrentResume(resume);
+      })
+      .catch((metadataError) => {
+        console.error('Could not load active resume metadata:', metadataError);
+        if (active && !getStoredResumeMetadata(userId)) {
+          setError('Could not load the current resume details from your account.');
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [userId]);
 
   const handleFileChange = (e) => {
     setError('');
@@ -79,6 +107,13 @@ export default function ResumeUpload() {
       }
 
       const resumeId = uploadRes.data.resume_id;
+      const newResume = {
+        ...uploadRes.data,
+        resume_id: resumeId,
+        filename: uploadRes.data.filename || file.name,
+      };
+      setStoredResumeMetadata(userId, newResume);
+      setCurrentResume(newResume);
 
       // 2. Parse resume & save extracted skills
       setProgress(65);
@@ -88,12 +123,15 @@ export default function ResumeUpload() {
       setProgress(90);
       setStatusText('Saving skills to your profile...');
       await careerApi.saveResumeSkills(resumeId);
+      setStoredResumeMetadata(userId, newResume);
 
       setProgress(100);
       setStatusText('Completed!');
       setSuccess(true);
     } catch (err) {
-      const detail = err.response?.data?.detail || 'Failed to upload or parse resume. Check backend server.';
+      const detail = err.response?.data?.detail
+        || (err.request ? 'Could not reach the CareerPath API. Check the API URL and connection.' : err.message)
+        || 'Failed to upload or parse resume.';
       setError(typeof detail === 'string' ? detail : JSON.stringify(detail));
       setProgress(0);
     } finally {
@@ -107,6 +145,23 @@ export default function ResumeUpload() {
       <p style={{ color: '#b0bdcf', marginBottom: '24px', fontSize: '14px' }}>
         Upload a PDF or DOCX resume to extract education, experience, projects, certifications, and skills.
       </p>
+
+      {currentResume?.filename && (
+        <div
+          style={{
+            marginBottom: '16px',
+            padding: '12px 14px',
+            background: 'rgba(99, 102, 241, 0.16)',
+            border: '1px solid rgba(99, 102, 241, 0.35)',
+            borderRadius: '10px',
+            color: '#cbd5e1',
+            fontSize: '14px',
+            overflowWrap: 'anywhere',
+          }}
+        >
+          Current Resume: <strong style={{ color: '#67e8f9' }}>{currentResume.filename}</strong>
+        </div>
+      )}
 
       <form onSubmit={handleUpload} className="ai-card" style={{ padding: '28px' }}>
         <label

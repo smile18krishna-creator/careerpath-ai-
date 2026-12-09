@@ -105,6 +105,83 @@ def test_private_route_allows_the_authenticated_owner(client_and_users):
     assert response.json() == []
 
 
+def test_authenticated_skill_routes_use_the_session_user(client_and_users):
+    client, first_user, second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+
+    add_response = client.post(
+        "/api/users/me/skills",
+        json={"skill_name": "Python"},
+    )
+
+    assert add_response.status_code == 200
+    skill = add_response.json()["skill"]
+    assert add_response.json()["user_id"] == first_user.id
+    assert skill["name"] == "Python"
+    assert skill["id"]
+
+    skills_response = client.get("/api/users/me/skills")
+    assert skills_response.status_code == 200
+    assert skills_response.json() == {
+        "user_id": first_user.id,
+        "skills": [skill],
+    }
+
+    delete_response = client.delete(f"/api/users/me/skills/{skill['id']}")
+    assert delete_response.status_code == 200
+    assert delete_response.json()["user_id"] == first_user.id
+    assert first_user.skills == []
+    assert second_user.skills == []
+
+
+def test_authenticated_skill_routes_accept_the_session_bearer_token(client_and_users):
+    client, first_user, _second_user = client_and_users
+    token = create_access_token(first_user.id)
+
+    response = client.get(
+        "/api/users/me/skills",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["user_id"] == first_user.id
+
+
+def test_blank_skill_payload_is_rejected_as_validation_error(client_and_users):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+
+    response = client.post(
+        "/api/users/me/skills",
+        json={"skill_name": "   "},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["type"] == "string_too_short"
+
+
+def test_user_can_remove_only_their_own_skill(client_and_users):
+    client, first_user, second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+    db = object_session(first_user)
+    skill = Skill(name="Python")
+    first_user.skills.append(skill)
+    db.commit()
+    db.refresh(skill)
+
+    response = client.delete(f"/api/users/{first_user.id}/skills/{skill.id}")
+
+    assert response.status_code == 200
+    assert response.json()["skill_id"] == skill.id
+    assert first_user.skills == []
+    assert db.query(Skill).filter(Skill.id == skill.id).one().name == "Python"
+
+    other_user_response = client.delete(
+        f"/api/users/{second_user.id}/skills/{skill.id}"
+    )
+    assert other_user_response.status_code == 404
+
+
 def test_batch_job_matching_returns_scores_for_all_jobs(client_and_users):
     client, first_user, _second_user = client_and_users
     client.cookies.set("careerpath_session", create_access_token(first_user.id))
@@ -422,7 +499,10 @@ def test_resume_analysis_uses_gemini_skills_for_profile(client_and_users, monkey
                     "candidate_name": "Candidate",
                     "missed_in_resume": [],
                     "fix_my_resume": FixMyResumeResult(),
-                    "important_features": {"key_strengths": strengths},
+                    "important_features": {
+                        "key_strengths": strengths,
+                        "suggested_roles": ["Frontend Engineer", "UI Engineer"],
+                    },
                 },
             }
 
@@ -436,6 +516,10 @@ def test_resume_analysis_uses_gemini_skills_for_profile(client_and_users, monkey
     assert response.json()["analysis"]["skills"] == ["React", "TypeScript"]
     analysis = response.json()["analysis"]
     assert analysis["strengths"] == strengths
+    assert analysis["suggested_roles"] == ["Frontend Engineer", "UI Engineer"]
+    assert isinstance(analysis["ats_score"], int)
+    assert 0 <= analysis["ats_score"] <= 100
+    assert analysis["ats_score_breakdown"]
     assert analysis["extracted_links"] == profile_extracted_links
     expected_links = [link.model_dump(mode="json") for link in structured.links]
     assert analysis["links"] == expected_links
@@ -452,6 +536,7 @@ def test_resume_analysis_uses_gemini_skills_for_profile(client_and_users, monkey
     }.intersection(analysis["extracted_links"])
     db.refresh(resume)
     assert resume.parsed_data["strengths"] == strengths
+    assert resume.parsed_data["suggested_roles"] == ["Frontend Engineer", "UI Engineer"]
     assert resume.parsed_data["extracted_links"] == profile_extracted_links
     assert resume.parsed_data["links"] == expected_links
     assert resume.parsed_data["github_url"] == "https://github.com/candidate"
@@ -463,6 +548,11 @@ def test_resume_analysis_uses_gemini_skills_for_profile(client_and_users, monkey
     saved_response = client.get(f"/api/resumes/{resume.id}/analysis")
     assert saved_response.status_code == 200
     assert saved_response.json()["analysis"]["strengths"] == strengths
+    assert saved_response.json()["analysis"]["suggested_roles"] == [
+        "Frontend Engineer",
+        "UI Engineer",
+    ]
+    assert saved_response.json()["analysis"]["ats_score"] == analysis["ats_score"]
     assert saved_response.json()["analysis"]["extracted_links"] == profile_extracted_links
 
     save_response = client.post(f"/api/resumes/{resume.id}/save-skills")
@@ -470,6 +560,39 @@ def test_resume_analysis_uses_gemini_skills_for_profile(client_and_users, monkey
     assert save_response.status_code == 200
     assert save_response.json()["added_skills"] == ["React", "TypeScript"]
     assert {skill.name for skill in first_user.skills} == {"React", "TypeScript"}
+
+
+def test_legacy_saved_resume_analysis_includes_fallback_ats_score(client_and_users):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+    db = object_session(first_user)
+    resume = Resume(
+        user_id=first_user.id,
+        original_filename="legacy-resume.pdf",
+        stored_filename="legacy-resume.pdf",
+        file_path=f"users/{first_user.id}/legacy-resume.pdf",
+        status="ai_analyzed",
+        parsed_data={
+            "skills": ["Python", "SQL"],
+            "experience": [{"role": "Data Analyst"}],
+            "education": ["Statistics"],
+            "projects": [{"name": "Forecasting"}],
+            "certifications": [],
+            "email": "candidate@example.com",
+            "phone": None,
+        },
+    )
+    db.add(resume)
+    db.commit()
+    db.refresh(resume)
+
+    response = client.get(f"/api/resumes/{resume.id}/analysis")
+
+    assert response.status_code == 200
+    assert response.json()["analysis"]["ats_score"] == 33
+    assert response.json()["analysis"]["ats_score_breakdown"]
+    db.refresh(resume)
+    assert "ats_score" not in resume.parsed_data
 
 
 def test_gemini_failure_does_not_fall_back_to_keyword_analysis(client_and_users, monkeypatch):
@@ -531,7 +654,10 @@ def test_fix_my_resume_endpoint_requires_strict_gemini_pipeline(client_and_users
                     "candidate_name": "Candidate",
                     "missed_in_resume": [],
                     "fix_my_resume": FixMyResumeResult(),
-                    "important_features": {"key_strengths": []},
+                    "important_features": {
+                        "key_strengths": [],
+                        "suggested_roles": ["Backend Engineer"],
+                    },
                 },
             }
 
@@ -542,6 +668,9 @@ def test_fix_my_resume_endpoint_requires_strict_gemini_pipeline(client_and_users
 
     assert response.status_code == 200
     assert response.json()["status"] == "ai_analyzed"
+    assert response.json()["ai_analysis"]["suggested_roles"] == ["Backend Engineer"]
+    db.refresh(resume)
+    assert resume.parsed_data["suggested_roles"] == ["Backend Engineer"]
 
 
 def test_signed_upload_completion_rejects_another_users_path(client_and_users):

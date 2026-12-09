@@ -1,6 +1,13 @@
 import { useState, useEffect } from 'react';
-import { GitBranch, Plus, CheckCircle2 } from 'lucide-react';
-import { careerApi, getCurrentUserId } from '../services/api';
+import { GitBranch, Plus, CheckCircle2, X } from 'lucide-react';
+import {
+  careerApi,
+  getCurrentUserId,
+  getUserCachedData,
+  loadCachedGithubProfile,
+  loadCachedProfileSkills,
+  setUserCachedData,
+} from '../services/api';
 
 function parseGithubResponse(ghData, username) {
   const analysis = ghData?.github_analysis || ghData || {};
@@ -30,44 +37,60 @@ function parseGithubResponse(ghData, username) {
   };
 }
 
+const getApiErrorMessage = (error) => {
+  const detail = error.response?.data?.detail;
+  if (typeof detail === 'string') return detail;
+  if (detail !== undefined) return JSON.stringify(detail);
+  return error.message || '';
+};
+
 export default function Profile({ user }) {
   const initialGithub = user?.github || '';
+  const userId = getCurrentUserId();
+  const [initialSkills] = useState(() => getUserCachedData(userId, 'profileSkills') || []);
+  const [initialGithubData] = useState(() =>
+    initialGithub.trim()
+      ? getUserCachedData(userId, `githubProfile:${initialGithub.trim().toLowerCase()}`)
+      : null);
   const [form, setForm] = useState({
     fullName: user?.name || '',
     email: user?.email || '',
     linkedin: user?.linkedin || '',
     github: user?.github || '',
   });
-  const [skills, setSkills] = useState([]);
+  const [skills, setSkills] = useState(initialSkills);
   const [newSkill, setNewSkill] = useState('');
   const [analyzing, setAnalyzing] = useState(false);
-  const [insights, setInsights] = useState({
-    publicRepos: null,
-    detectedLanguages: [],
-    summary: 'Enter a GitHub username to analyze public profile data.',
-  });
+  const [deletingSkillId, setDeletingSkillId] = useState(null);
+  const [insights, setInsights] = useState(() =>
+    initialGithubData
+      ? parseGithubResponse(initialGithubData, initialGithub.trim())
+      : {
+          publicRepos: null,
+          detectedLanguages: [],
+          summary: 'Enter a GitHub username to analyze public profile data.',
+        });
   const [savedMsg, setSavedMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
   // Load saved Supabase skills & initial GitHub analysis on mount
   useEffect(() => {
     const loadProfileData = async () => {
-      const userId = getCurrentUserId();
       if (!userId) {
         setErrorMsg('Sign in to load your profile data.');
         return;
       }
 
       try {
-        const skillsRes = await careerApi.getUserSkills(userId);
-        setSkills(Array.isArray(skillsRes.data) ? skillsRes.data.map((s) => s.name) : []);
+        const savedSkills = await loadCachedProfileSkills(userId);
+        setSkills(savedSkills);
       } catch (err) {
         setErrorMsg(err.response?.data?.detail || 'Could not load profile skills.');
       }
 
       if (initialGithub.trim()) {
         try {
-          const { data } = await careerApi.analyzeGithub(initialGithub.trim());
+          const data = await loadCachedGithubProfile(userId, initialGithub.trim());
           setInsights(parseGithubResponse(data, initialGithub.trim()));
         } catch (err) {
           setInsights({ publicRepos: null, detectedLanguages: [], summary: '' });
@@ -77,20 +100,55 @@ export default function Profile({ user }) {
     };
 
     loadProfileData();
-  }, [initialGithub]);
+  }, [initialGithub, userId]);
 
   const addSkill = async () => {
     const trimmed = newSkill.trim();
-    if (!trimmed || skills.some((s) => s.toLowerCase() === trimmed.toLowerCase())) return;
+    if (!trimmed || skills.some((skill) => skill.name.toLowerCase() === trimmed.toLowerCase())) return;
 
-    setNewSkill('');
     setErrorMsg('');
     try {
-      await careerApi.addUserSkill(getCurrentUserId(), trimmed);
-      setSkills((prev) => [...prev, trimmed]);
+      const { data } = await careerApi.addUserSkill(trimmed);
+      const addedSkill = data.skill;
+      setSkills((prev) => {
+        const updated = prev.some((skill) => skill.id === addedSkill.id)
+          ? prev
+          : [...prev, addedSkill];
+        setUserCachedData(data.user_id, 'profileSkills', updated);
+        return updated;
+      });
+      setNewSkill('');
       setSavedMsg(`Added "${trimmed}" to your Supabase profile skills.`);
     } catch (err) {
-      setErrorMsg(err.response?.data?.detail || 'Could not save skill to backend.');
+      const message = getApiErrorMessage(err) || 'Could not save skill to backend.';
+      console.error('Failed to add profile skill:', message, err);
+      setErrorMsg(message);
+    }
+  };
+
+  const removeSkill = async (skill) => {
+    if (!window.confirm(`Remove ${skill.name} from your profile?`)) return;
+
+    const previousSkills = skills;
+    const updatedSkills = previousSkills.filter((item) => item.id !== skill.id);
+    setDeletingSkillId(skill.id);
+    setSkills(updatedSkills);
+    setUserCachedData(userId, 'profileSkills', updatedSkills);
+    setErrorMsg('');
+    setSavedMsg('');
+
+    try {
+      const { data } = await careerApi.removeUserSkill(skill.id);
+      setUserCachedData(data.user_id, 'profileSkills', updatedSkills);
+      setSavedMsg(`Removed "${skill.name}" from your profile skills.`);
+    } catch (err) {
+      setSkills(previousSkills);
+      setUserCachedData(userId, 'profileSkills', previousSkills);
+      const message = getApiErrorMessage(err) || 'Could not remove skill from your profile.';
+      console.error('Failed to remove profile skill:', message, err);
+      setErrorMsg(message);
+    } finally {
+      setDeletingSkillId(null);
     }
   };
 
@@ -103,7 +161,7 @@ export default function Profile({ user }) {
     try {
       // Analyze the live GitHub profile; skills are persisted when added.
       if (form.github.trim()) {
-        const { data } = await careerApi.analyzeGithub(form.github.trim());
+        const data = await loadCachedGithubProfile(userId, form.github.trim());
         setInsights(parseGithubResponse(data, form.github.trim()));
       } else {
         setInsights({ publicRepos: null, detectedLanguages: [], summary: '' });
@@ -151,8 +209,30 @@ export default function Profile({ user }) {
           <label style={{ display: 'block', fontSize: '13px', fontWeight: '600', color: '#cbd5e1', marginBottom: '8px' }}>Core Skills (Synced with Supabase)</label>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
             {skills.length ? skills.map((skill) => (
-              <span key={skill} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(34, 211, 238, 0.14)', border: '1px solid rgba(34, 211, 238, 0.35)', color: '#67e8f9', padding: '6px 10px', borderRadius: '999px', fontSize: '13px', fontWeight: '600' }}>
-                {skill}
+              <span key={skill.id} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(34, 211, 238, 0.14)', border: '1px solid rgba(34, 211, 238, 0.35)', color: '#67e8f9', padding: '6px 10px', borderRadius: '999px', fontSize: '13px', fontWeight: '600' }}>
+                {skill.name}
+                <button
+                  type="button"
+                  aria-label={deletingSkillId === skill.id ? `Removing ${skill.name}` : `Remove ${skill.name}`}
+                  title={`Remove ${skill.name}`}
+                  aria-busy={deletingSkillId === skill.id}
+                  disabled={deletingSkillId !== null}
+                  onClick={() => removeSkill(skill)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    border: 0,
+                    borderRadius: '50%',
+                    padding: '2px',
+                    background: 'transparent',
+                    color: 'inherit',
+                    cursor: deletingSkillId !== null ? 'wait' : 'pointer',
+                    opacity: deletingSkillId === skill.id ? 0.55 : 1,
+                  }}
+                >
+                  {deletingSkillId === skill.id ? '…' : <X size={14} />}
+                </button>
               </span>
             )) : <span style={{ fontSize: '13px', color: '#94a3b8' }}>No saved skills yet.</span>}
           </div>
