@@ -1,5 +1,19 @@
-import { useState, useEffect } from 'react';
-import { CheckCircle2, AlertTriangle, Edit3, ExternalLink, Save, Sparkles, RefreshCw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  BadgeCheck,
+  Briefcase,
+  CheckCircle2,
+  Edit3,
+  ExternalLink,
+  FolderKanban,
+  GraduationCap,
+  RefreshCw,
+  Save,
+  Sparkles,
+  UserRound,
+  Wrench,
+} from 'lucide-react';
 import {
   careerApi,
   getCurrentUserId,
@@ -24,6 +38,8 @@ const EMPTY_ANALYSIS = {
   missingInfo: [],
   roleCategories: [],
   extractedLinks: [],
+  profileLinks: [],
+  certificateLinks: [],
   atsScore: null,
   atsScoreBreakdown: [],
 };
@@ -85,6 +101,40 @@ const mapBackendData = (parsed = {}, aiData = null) => {
     },
   };
 };
+
+function AnalysisLinksCard({ title, icon: Icon, links, emptyText, actionLabel }) {
+  return (
+    <article className="ai-card analysis-info-card">
+      <h2 className="analysis-card-title">
+        <Icon size={16} aria-hidden="true" />
+        {title}
+      </h2>
+      {links.length ? (
+        <ul className="analysis-link-list">
+          {links.map((link) => (
+            <li className="analysis-link-row" key={link.url}>
+              <div className="analysis-link-copy">
+                <strong>{link.label}</strong>
+                <span>{link.url}</span>
+              </div>
+              <a
+                className="analysis-link-button"
+                href={link.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`${actionLabel}: ${link.label}`}
+              >
+                {actionLabel} <ExternalLink size={12} aria-hidden="true" />
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="analysis-empty">{emptyText}</p>
+      )}
+    </article>
+  );
+}
 
 export default function Analysis() {
   const [initialResumeData] = useState(() =>
@@ -148,8 +198,8 @@ export default function Analysis() {
 
         setResumeId(latest.resume.resume_id);
         applyBackendData(latest.analysis, latest.analysis.ai_analysis || null);
-      } catch (err) {
-        if (active) setError(err.response?.data?.detail || 'Could not fetch saved resume analysis.');
+      } catch (loadError) {
+        if (active) setError(loadError.response?.data?.detail || 'Could not fetch saved resume analysis.');
       } finally {
         if (active) setLoading(false);
       }
@@ -166,6 +216,7 @@ export default function Analysis() {
       setError('No uploaded resume found. Please upload a resume first.');
       return;
     }
+
     setRunningAi(true);
     setError('');
     try {
@@ -177,8 +228,11 @@ export default function Analysis() {
         setUserCachedData(userId, 'resumeAnalysis', { resume, analysis: updatedSource });
         applyBackendData(updatedSource, data.ai_analysis);
       }
-    } catch (err) {
-      setError(err.response?.data?.detail || 'Gemini AI analysis failed. Check GEMINI_API_KEY in backend/.env.');
+    } catch (requestError) {
+      setError(
+        requestError.response?.data?.detail
+          || 'Gemini AI analysis failed. Check GEMINI_API_KEY in backend/.env.',
+      );
     } finally {
       setRunningAi(false);
     }
@@ -187,32 +241,31 @@ export default function Analysis() {
   const handleSaveCorrections = async () => {
     const updatedCandidate = {
       ...candidate,
-      skills: skillsText.split(',').map((s) => s.trim()).filter(Boolean),
-      projects: projectsText.split(',').map((p) => p.trim()).filter(Boolean),
+      skills: skillsText.split(',').map((skill) => skill.trim()).filter(Boolean),
+      projects: projectsText.split(',').map((project) => project.trim()).filter(Boolean),
     };
     setCandidate(updatedCandidate);
     setEditing(false);
 
-    if (resumeId) {
-      await handleRunGeminiAI();
-    }
+    if (resumeId) await handleRunGeminiAI();
   };
 
   return (
-    <div className="analysis-page">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '22px', flexWrap: 'wrap', gap: '12px' }}>
+    <section className="analysis-page">
+      <header className="analysis-header">
         <div>
-          <h1 style={{ fontSize: '24px', fontWeight: '700', marginBottom: '4px' }}>Resume Analysis</h1>
-          <p style={{ color: '#b0bdcf', fontSize: '14px' }}>
-            {loading ? 'Loading extracted resume data...' : `Review extracted resume details${resumeId ? ` (Resume #${resumeId})` : ''} and run Gemini AI analysis.`}
+          <h1>Resume Analysis</h1>
+          <p>
+            {loading
+              ? 'Loading extracted resume data...'
+              : `Review your extracted resume details${resumeId ? ` · Resume #${resumeId}` : ''}.`}
           </p>
         </div>
-
-        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+        <div className="analysis-header-actions">
           <button type="button" onClick={handleRunGeminiAI} disabled={runningAi} className="ai-btn-primary">
-            <RefreshCw size={15} /> {runningAi ? 'Running Gemini AI...' : 'Run Gemini AI Analysis'}
+            <RefreshCw size={15} className={runningAi ? 'analysis-spinning' : ''} />
+            {runningAi ? 'Running Gemini AI...' : 'Run Gemini AI Analysis'}
           </button>
-
           {!editing ? (
             <button type="button" onClick={() => setEditing(true)} className="ai-btn-secondary">
               <Edit3 size={15} /> Correct Extracted Details
@@ -223,270 +276,164 @@ export default function Analysis() {
             </button>
           )}
         </div>
-      </div>
+      </header>
 
-      {error && (
-        <div style={{ marginBottom: '18px', padding: '12px 14px', background: 'rgba(239, 68, 68, 0.14)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '10px', color: '#fca5a5', fontSize: '13px' }}>
-          {error}
-        </div>
-      )}
+      {error && <div className="analysis-error" role="alert">{error}</div>}
 
-      <section
-        className="ai-card"
-        aria-labelledby="ats-score-heading"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '24px',
-          flexWrap: 'wrap',
-          padding: '20px 22px',
-          marginBottom: '20px',
-          background: 'linear-gradient(120deg, rgba(8, 47, 73, 0.72), rgba(30, 27, 75, 0.72))',
-          border: '1px solid rgba(103, 232, 249, 0.24)',
-        }}
-      >
-        <div
-          role="progressbar"
-          aria-label="Estimated ATS readiness score"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={analysis.atsScore ?? undefined}
-          style={{
-            width: '112px',
-            height: '112px',
-            flex: '0 0 112px',
-            display: 'grid',
-            placeItems: 'center',
-            borderRadius: '50%',
-            background: analysis.atsScore === null
-              ? 'rgba(148, 163, 184, 0.2)'
-              : `conic-gradient(#67e8f9 ${analysis.atsScore}%, rgba(148, 163, 184, 0.2) 0)`,
-          }}
-        >
-          <div style={{
-            width: '88px',
-            height: '88px',
-            display: 'grid',
-            placeContent: 'center',
-            textAlign: 'center',
-            borderRadius: '50%',
-            background: '#0b1220',
-          }}>
-            <strong style={{ color: '#f8fafc', fontSize: '29px', lineHeight: 1.1 }}>
-              {analysis.atsScore ?? '—'}
-            </strong>
-            <span style={{ color: '#94a3b8', fontSize: '11px' }}>out of 100</span>
-          </div>
-        </div>
-        <div style={{ flex: '1 1 320px', minWidth: 0 }}>
-          <h2 id="ats-score-heading" style={{ color: '#67e8f9', fontSize: '17px', fontWeight: '700', marginBottom: '4px' }}>
-            ATS Score
-          </h2>
-          <p style={{ color: '#94a3b8', fontSize: '12px', marginBottom: '12px' }}>
-            Estimated resume readiness; not a guarantee of ranking by an applicant tracking system.
-          </p>
-          <div style={{
-            height: '8px',
-            overflow: 'hidden',
-            borderRadius: '999px',
-            background: 'rgba(148, 163, 184, 0.2)',
-            marginBottom: '12px',
-          }}>
-            <div
-              style={{
-                width: `${analysis.atsScore ?? 0}%`,
-                height: '100%',
-                borderRadius: 'inherit',
-                background: 'linear-gradient(90deg, #22d3ee, #818cf8)',
-                transition: 'width 300ms ease',
-              }}
-            />
-          </div>
-          {analysis.atsScoreBreakdown.length ? (
-            <ul style={{ paddingLeft: '18px', margin: 0, color: '#cbd5e1', fontSize: '13px' }}>
-              {analysis.atsScoreBreakdown.map((item, index) => (
-                <li key={`${item}-${index}`} style={{ marginBottom: '4px' }}>{item}</li>
-              ))}
-            </ul>
-          ) : (
-            <p style={{ color: '#94a3b8', fontSize: '13px', margin: 0 }}>
-              ATS feedback is not available yet. Run Gemini AI analysis to generate it.
-            </p>
-          )}
-        </div>
-      </section>
-
-      <div className="analysis-content-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '16px', marginBottom: '22px' }}>
-        <div className="ai-card" style={{ padding: '18px' }}>
-          <h3 style={{ fontSize: '15px', fontWeight: '700', color: '#67e8f9', marginBottom: '10px' }}>Education</h3>
-          {candidate.education.length ? candidate.education.map((edu, idx) => (
-            <div key={idx} style={{ fontSize: '14px', color: '#f1f5f9', marginBottom: '6px' }}>
-              <strong>{edu.degree}</strong>
-              {(edu.institution || edu.year) && (
-                <div style={{ color: '#b0bdcf', fontSize: '13px' }}>
-                  {[edu.institution, edu.year].filter(Boolean).join(' · ')}
-                </div>
+      <div className="analysis-dashboard-grid">
+        <article className="ai-card analysis-info-card">
+          <h2 className="analysis-card-title"><GraduationCap size={16} /> Education</h2>
+          {candidate.education.length ? candidate.education.map((education, index) => (
+            <div className="analysis-entry" key={`${education.degree}-${index}`}>
+              <strong>{education.degree || 'Education'}</strong>
+              {(education.institution || education.year) && (
+                <span>{[education.institution, education.year].filter(Boolean).join(' · ')}</span>
               )}
             </div>
-          )) : <div style={{ fontSize: '13px', color: '#94a3b8' }}>No education details found.</div>}
-        </div>
+          )) : <p className="analysis-empty">No education details found.</p>}
+        </article>
 
-        <div className="ai-card" style={{ padding: '18px' }}>
-          <h3 style={{ fontSize: '15px', fontWeight: '700', color: '#a5b4fc', marginBottom: '10px' }}>Experience & Certifications</h3>
-          {candidate.experience.length ? candidate.experience.map((exp, idx) => (
-            <div key={idx} style={{ fontSize: '14px', color: '#f1f5f9', marginBottom: '8px' }}>
-              <strong>{exp.role}</strong> {exp.company && `— ${exp.company}`} {exp.duration && `(${exp.duration})`}
+        <article className="ai-card analysis-info-card">
+          <h2 className="analysis-card-title"><Briefcase size={16} /> Experience & Certifications</h2>
+          {candidate.experience.length ? candidate.experience.map((experience, index) => (
+            <div className="analysis-entry" key={`${experience.role}-${index}`}>
+              <strong>{experience.role || 'Experience'}</strong>
+              {(experience.company || experience.duration) && (
+                <span>{[experience.company, experience.duration].filter(Boolean).join(' · ')}</span>
+              )}
             </div>
-          )) : <div style={{ fontSize: '13px', color: '#94a3b8' }}>No experience details found.</div>}
-          <div style={{ fontSize: '13px', color: '#b0bdcf' }}>
-            Certifications: {candidate.certifications.length ? candidate.certifications.join(', ') : 'None found.'}
-          </div>
-        </div>
-
-        <div className="ai-card" style={{ padding: '18px' }}>
-          <h3 style={{ fontSize: '15px', fontWeight: '700', color: '#67e8f9', marginBottom: '10px' }}>Projects</h3>
-          {editing ? (
-            <textarea rows={3} value={projectsText} onChange={(e) => setProjectsText(e.target.value)} className="ai-input" />
-          ) : (
-            <ul style={{ paddingLeft: '18px', fontSize: '14px', color: '#cbd5e1' }}>
-              {candidate.projects.length
-                ? candidate.projects.map((proj, i) => {
-                    const project = analysis.projects.find(
-                      (item) => item.name.toLowerCase() === String(proj).toLowerCase(),
-                    );
-                    return (
-                      <li key={i} style={{ marginBottom: '8px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                          <span>{proj}</span>
-                          {project?.links.map((link) => (
-                            <a
-                              key={link.url}
-                              href={link.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px',
-                                padding: '3px 8px',
-                                border: '1px solid rgba(34, 211, 238, 0.35)',
-                                borderRadius: '999px',
-                                background: 'rgba(34, 211, 238, 0.12)',
-                                color: '#67e8f9',
-                                fontSize: '12px',
-                                textDecoration: 'none',
-                              }}
-                            >
-                              {link.label} <ExternalLink size={12} />
-                            </a>
-                          ))}
-                        </div>
-                      </li>
-                    );
-                  })
-                : <li>No projects found.</li>}
-            </ul>
-          )}
-        </div>
-
-        <div className="ai-card" style={{ padding: '18px' }}>
-          <h3 style={{ fontSize: '15px', fontWeight: '700', color: '#a5b4fc', marginBottom: '10px' }}>Extracted Skills</h3>
-          {editing ? (
-            <textarea rows={3} value={skillsText} onChange={(e) => setSkillsText(e.target.value)} className="ai-input" />
-          ) : (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '7px' }}>
-              {candidate.skills.length ? candidate.skills.map((skill, i) => (
-                <span key={i} style={{ background: 'rgba(34, 211, 238, 0.14)', border: '1px solid rgba(34, 211, 238, 0.35)', color: '#67e8f9', padding: '4px 10px', borderRadius: '999px', fontSize: '13px', fontWeight: '600' }}>
-                  {skill}
-                </span>
-              )) : <span style={{ fontSize: '13px', color: '#94a3b8' }}>No skills found.</span>}
-            </div>
-          )}
-        </div>
-
-        <div className="ai-card" style={{ padding: '18px' }}>
-          <h3 style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '15px', fontWeight: '700', color: '#67e8f9', marginBottom: '10px' }}>
-            <ExternalLink size={16} /> Extracted Links
-          </h3>
-          {analysis.extractedLinks.length ? (
-            <ul style={{ paddingLeft: '18px', fontSize: '13px', color: '#cbd5e1' }}>
-              {analysis.extractedLinks.map((link) => (
-                <li key={link.url} style={{ marginBottom: '7px', overflowWrap: 'anywhere' }}>
-                  <a
-                    href={link.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ color: '#67e8f9', textDecoration: 'underline' }}
-                  >
-                    {link.label}: {link.url}
-                  </a>
-                </li>
+          )) : <p className="analysis-empty">No experience details found.</p>}
+          <h3 className="analysis-subheading">Certifications</h3>
+          {candidate.certifications.length ? (
+            <ul className="analysis-plain-list">
+              {candidate.certifications.map((certification, index) => (
+                <li key={`${certification}-${index}`}>{certification}</li>
               ))}
             </ul>
-          ) : (
-            <div style={{ fontSize: '13px', color: '#94a3b8' }}>No links found.</div>
-          )}
-        </div>
-      </div>
+          ) : <p className="analysis-empty">No certifications found.</p>}
+        </article>
 
-      <div className="ai-card" style={{ padding: '22px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
-          <Sparkles size={18} color="#67e8f9" />
-          <h2 style={{ fontSize: '17px', fontWeight: '700', color: '#f8fafc' }}>
-            AI Profile Assessment {runningAi && '(Analyzing with Gemini...)'}
-          </h2>
-        </div>
-
-        <div className="analysis-assessment-grid">
-          <div style={{ background: 'rgba(16, 185, 129, 0.12)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '12px', padding: '14px' }}>
-            <div style={{ fontWeight: '700', color: '#6ee7b7', fontSize: '14px', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <CheckCircle2 size={16} /> Key Strengths
-            </div>
-            <ul style={{ paddingLeft: '18px', fontSize: '13px', color: '#d1fae5' }}>
-              {analysis.strengths.length
-                ? analysis.strengths.map((item, i) => <li key={i} style={{ marginBottom: '4px' }}>{item}</li>)
-                : <li>No assessment data available yet.</li>}
+        <article className="ai-card analysis-info-card">
+          <h2 className="analysis-card-title"><FolderKanban size={16} /> Projects</h2>
+          {editing ? (
+            <textarea
+              rows={4}
+              aria-label="Edit project names"
+              value={projectsText}
+              onChange={(event) => setProjectsText(event.target.value)}
+              className="ai-input"
+            />
+          ) : candidate.projects.length ? (
+            <ul className="analysis-project-list">
+              {candidate.projects.map((projectName, index) => {
+                const project = analysis.projects.find(
+                  (item) => item.name.toLowerCase() === String(projectName).toLowerCase(),
+                );
+                return (
+                  <li key={`${projectName}-${index}`}>
+                    <span>{projectName}</span>
+                    <div className="analysis-project-links">
+                      {project?.links.map((link) => (
+                        <a
+                          key={link.url}
+                          href={link.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="analysis-link-button"
+                        >
+                          {link.label} <ExternalLink size={12} />
+                        </a>
+                      ))}
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
-          </div>
+          ) : <p className="analysis-empty">No projects found.</p>}
+        </article>
 
-          <div style={{ background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.3)', borderRadius: '12px', padding: '14px' }}>
-            <div style={{ fontWeight: '700', color: '#fbbf24', fontSize: '14px', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <AlertTriangle size={16} /> Missing Information
+        <article className="ai-card analysis-info-card">
+          <h2 className="analysis-card-title"><Wrench size={16} /> Extracted Skills</h2>
+          {editing ? (
+            <textarea
+              rows={4}
+              aria-label="Edit extracted skills"
+              value={skillsText}
+              onChange={(event) => setSkillsText(event.target.value)}
+              className="ai-input"
+            />
+          ) : candidate.skills.length ? (
+            <div className="analysis-skill-list">
+              {candidate.skills.map((skill, index) => (
+                <span className="analysis-skill-chip" key={`${skill}-${index}`}>{skill}</span>
+              ))}
             </div>
-            <ul style={{ paddingLeft: '18px', fontSize: '13px', color: '#fef3c7' }}>
-              {analysis.missingInfo.length
-                ? analysis.missingInfo.map((item, i) => <li key={i} style={{ marginBottom: '4px' }}>{item}</li>)
-                : <li>No assessment data available yet.</li>}
-            </ul>
-          </div>
+          ) : <p className="analysis-empty">No skills found.</p>}
+        </article>
 
-          <div style={{ background: 'rgba(99, 102, 241, 0.14)', border: '1px solid rgba(99, 102, 241, 0.35)', borderRadius: '12px', padding: '14px' }}>
-            <div style={{ fontWeight: '700', color: '#a5b4fc', fontSize: '14px', marginBottom: '8px' }}>
-              Suggested Role Categories
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-              {analysis.roleCategories.length
-                ? analysis.roleCategories.map((role) => (
-                    <span
-                      key={role}
-                      style={{
-                        border: '1px solid rgba(129, 140, 248, 0.45)',
-                        borderRadius: '999px',
-                        background: 'rgba(99, 102, 241, 0.22)',
-                        color: '#e0e7ff',
-                        padding: '6px 11px',
-                        fontSize: '13px',
-                        fontWeight: '600',
-                      }}
-                    >
-                      {role}
-                    </span>
-                  ))
-                : <span style={{ fontSize: '13px', color: '#94a3b8' }}>No role suggestions available yet.</span>}
-            </div>
+        <AnalysisLinksCard
+          title="Profile Links"
+          icon={UserRound}
+          links={analysis.profileLinks}
+          emptyText="No profile links found."
+          actionLabel="Visit"
+        />
+
+        <AnalysisLinksCard
+          title="Verified Certificate Links"
+          icon={BadgeCheck}
+          links={analysis.certificateLinks}
+          emptyText="No certificate verification links found."
+          actionLabel="Verify"
+        />
+
+        <article className="ai-card analysis-info-card analysis-assessment-card">
+          <div className="analysis-assessment-header">
+            <h2 className="analysis-card-title"><Sparkles size={16} /> AI Profile Assessment</h2>
+            <span className="analysis-ats-badge">
+              ATS {analysis.atsScore === null ? '—' : `${analysis.atsScore}/100`}
+            </span>
           </div>
-        </div>
+          <div className="analysis-assessment-grid">
+            <section className="analysis-assessment-panel strengths-panel">
+              <h3><CheckCircle2 size={14} /> Key Strengths</h3>
+              <ul>
+                {analysis.strengths.length
+                  ? analysis.strengths.map((strength, index) => <li key={`${strength}-${index}`}>{strength}</li>)
+                  : <li>No assessment data available yet.</li>}
+              </ul>
+            </section>
+            <section className="analysis-assessment-panel missing-panel">
+              <h3><AlertTriangle size={14} /> Missing Information</h3>
+              <ul>
+                {analysis.missingInfo.length
+                  ? analysis.missingInfo.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)
+                  : <li>No missing information identified.</li>}
+              </ul>
+            </section>
+          </div>
+          <div className="analysis-ats-details">
+            <div className="analysis-ats-track" role="progressbar" aria-label="Estimated ATS readiness score" aria-valuemin={0} aria-valuemax={100} aria-valuenow={analysis.atsScore ?? undefined}>
+              <div style={{ width: `${analysis.atsScore ?? 0}%` }} />
+            </div>
+            <p>Estimated resume readiness—not a guarantee of ranking by an applicant tracking system.</p>
+            {analysis.atsScoreBreakdown.length > 0 && (
+              <ul>
+                {analysis.atsScoreBreakdown.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}
+              </ul>
+            )}
+          </div>
+        </article>
+
+        <article className="ai-card analysis-info-card analysis-roles-card">
+          <h2 className="analysis-card-title"><UserRound size={16} /> Suggested Roles</h2>
+          {analysis.roleCategories.length ? (
+            <div className="analysis-role-list">
+              {analysis.roleCategories.map((role) => <span key={role}>{role}</span>)}
+            </div>
+          ) : <p className="analysis-empty">No role suggestions available yet.</p>}
+        </article>
       </div>
-    </div>
+    </section>
   );
 }

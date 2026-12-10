@@ -43,6 +43,7 @@ class JobCreate(BaseModel):
     job_type: Optional[str] = None
     description: Optional[str] = None
     source_url: Optional[str] = None
+    experience_requirement: Optional[str] = None
 
 
 # Information returned by the API
@@ -55,6 +56,7 @@ class JobResponse(BaseModel):
     job_type: Optional[str] = None
     description: Optional[str] = None
     source_url: Optional[str] = None
+    experience_requirement: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 class JobSkillCreate(BaseModel):

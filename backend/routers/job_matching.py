@@ -4,7 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, aliased
 
 from database import get_db
-from models import Job, Skill, User, job_skills, user_skills
+from job_fit import calculate_job_fit
+from models import Job, Resume, Skill, User, job_skills, user_skills
 from security import get_current_user, require_owner
 
 router = APIRouter(
@@ -38,6 +39,22 @@ def _match_result(
         "matching_skills": sorted(matching_skills),
         "missing_skills": sorted(missing_skills),
     }
+
+
+def _resume_skill_names(resume: Resume | None) -> set[str]:
+    parsed_data = resume.parsed_data if resume and isinstance(resume.parsed_data, dict) else {}
+    ai_analysis = parsed_data.get("ai_analysis")
+    structured = (
+        ai_analysis.get("structured_resume")
+        if isinstance(ai_analysis, dict) else None
+    )
+    skills = parsed_data.get("skills")
+    if not isinstance(skills, list) and isinstance(structured, dict):
+        skills = structured.get("skills")
+    return {
+        skill for skill in skills
+        if isinstance(skill, str) and skill.strip()
+    } if isinstance(skills, list) else set()
 
 
 @router.get("/{user_id}")
@@ -98,16 +115,38 @@ def match_user_with_all_jobs(
         if row.skill_name is not None:
             job["required_skills"].add(row.skill_name)
 
-    return [
-        _match_result(
+    resume = (
+        db.query(Resume)
+        .filter(Resume.user_id == user_id)
+        .order_by(Resume.uploaded_at.desc())
+        .first()
+    )
+    candidate_skill_names = user_skill_names | _resume_skill_names(resume)
+    jobs_by_id = {
+        job.id: job
+        for job in db.query(Job).filter(Job.id.in_(job_skills_by_id)).all()
+    } if job_skills_by_id else {}
+    results = []
+    for job_id, job_data in sorted(job_skills_by_id.items()):
+        result = _match_result(
             user_id,
             job_id,
-            job["title"],
-            user_skill_names,
-            job["required_skills"],
+            job_data["title"],
+            candidate_skill_names,
+            job_data["required_skills"],
         )
-        for job_id, job in sorted(job_skills_by_id.items())
-    ]
+        job = jobs_by_id.get(job_id)
+        if job:
+            result.update(calculate_job_fit(
+                resume.parsed_data if resume else {},
+                job.title,
+                job.description,
+                sorted(normalize_skill_list(job_data["required_skills"])),
+                result["matching_skills"],
+                job.experience_requirement,
+            ))
+        results.append(result)
+    return results
 
 
 @router.get("/{user_id}/{job_id}")
@@ -138,10 +177,29 @@ def match_user_with_job(
         )
 
     # Get user skills
-    return _match_result(
+    resume = (
+        db.query(Resume)
+        .filter(Resume.user_id == user_id)
+        .order_by(Resume.uploaded_at.desc())
+        .first()
+    )
+    candidate_skill_names = {skill.name for skill in user.skills} | _resume_skill_names(resume)
+    result = _match_result(
         user.id,
         job.id,
         job.title,
-        {skill.name for skill in user.skills},
+        candidate_skill_names,
         {skill.name for skill in job.required_skills},
     )
+    result.update(calculate_job_fit(
+        resume.parsed_data if resume else {},
+        job.title,
+        job.description,
+        sorted(normalize_skill_list({skill.name for skill in job.required_skills})),
+        sorted(
+            set(normalize_skill_list(candidate_skill_names))
+            & set(normalize_skill_list({skill.name for skill in job.required_skills}))
+        ),
+        job.experience_requirement,
+    ))
+    return result

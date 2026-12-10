@@ -19,7 +19,7 @@ CareerPath AI connects resume parsing and AI-assisted feedback with practical ca
 
 - Google sign-in with a short-lived, HTTP-only API session cookie
 - PDF and DOCX resume parsing, private file storage, and Gemini-powered feedback
-- Job discovery with skill matching and gap analysis
+- Job discovery with skill matching, experience requirements, and a weighted ATS score only when all three evidence dimensions are available; title-inferred experience ranges are labeled as estimates
 - Learning recommendations based on missing skills
 - Application tracking and public GitHub profile analysis
 - Separate Vercel deployments for the React frontend and FastAPI API

@@ -154,12 +154,18 @@ export const normalizeResumeAnalysis = (parsed = {}, aiData = null) => {
     || (Array.isArray(importantFeatures)
       ? importantFeatures
       : importantFeatures?.key_strengths);
+  const extractedLinks = normalizeProfileLinks(parsed, aiData, structured, projectUrlKeys);
+  const certificateLinks = extractedLinks.filter(({ label, url }) =>
+    /\b(cert|certificate|certification|credential|verify|verification|badges?|credly)\b/i
+      .test(`${label} ${url}`));
 
   return {
     strengths: Array.isArray(rawStrengths) ? rawStrengths : [],
     missingInfo: Array.isArray(mainSection?.missed_in_resume) ? mainSection.missed_in_resume : [],
     roleCategories: normalizeSuggestedRoles(parsed, aiData, mainSection),
-    extractedLinks: normalizeProfileLinks(parsed, aiData, structured, projectUrlKeys),
+    extractedLinks,
+    profileLinks: extractedLinks.filter((link) => !certificateLinks.includes(link)),
+    certificateLinks,
     projects,
   };
 };

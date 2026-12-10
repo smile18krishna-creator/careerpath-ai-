@@ -90,6 +90,14 @@ test('maps persisted key strengths and all safe categorized resume links', () =>
       { label: 'Email', url: 'mailto:candidate@example.com' },
       { label: 'Other link', url: 'https://example.com/publication' },
     ],
+    profileLinks: [
+      { label: 'GitHub Profile', url: 'https://github.com/candidate' },
+      { label: 'LinkedIn', url: 'https://linkedin.com/in/candidate' },
+      { label: 'Portfolio', url: 'https://candidate.example.com/' },
+      { label: 'Email', url: 'mailto:candidate@example.com' },
+      { label: 'Other link', url: 'https://example.com/publication' },
+    ],
+    certificateLinks: [],
     projects: [
       {
         name: 'VMWatt',
@@ -103,6 +111,22 @@ test('maps persisted key strengths and all safe categorized resume links', () =>
       },
     ],
   });
+});
+
+test('separates certificate verification URLs from profile links', () => {
+  const result = normalizeResumeAnalysis({
+    profile_links: [
+      { label: 'GitHub Profile', url: 'https://github.com/candidate' },
+      { label: 'AWS Cloud Practitioner', url: 'https://www.credly.com/badges/aws-cloud-practitioner' },
+      { label: 'Fortinet NSE 1', url: 'https://training.fortinet.com/badges/nse1' },
+      { label: 'Oracle Java Associate', url: 'https://cert.oracle.com/verify/java-855' },
+    ],
+  });
+
+  assert.deepEqual(result.profileLinks, [
+    { label: 'GitHub Profile', url: 'https://github.com/candidate' },
+  ]);
+  assert.equal(result.certificateLinks.length, 3);
 });
 
 test('maps generated role categories and removes blank entries', () => {

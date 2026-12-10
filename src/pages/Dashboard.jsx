@@ -1,7 +1,21 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { FileCheck2, Briefcase, Target, ClipboardList, ArrowRight, Sparkles } from 'lucide-react';
 import {
+  ArrowRight,
+  ArrowUpRight,
+  BadgeCheck,
+  Briefcase,
+  CheckCircle2,
+  ClipboardList,
+  ExternalLink,
+  FileCheck2,
+  FileText,
+  Sparkles,
+  Target,
+  X,
+} from 'lucide-react';
+import {
+  careerApi,
   getCurrentUserId,
   getUserCachedData,
   loadCachedApplications,
@@ -22,13 +36,178 @@ const EMPTY_DASHBOARD = {
   skillGapLoaded: false,
   applicationsCount: 0,
   jobs: [],
-  skillBars: [],
+  projects: [],
+  appliedJobIds: [],
+};
+
+const normalizeList = (value) => (
+  Array.isArray(value)
+    ? value.filter((item) => typeof item === 'string').map((item) => item.trim()).filter(Boolean)
+    : []
+);
+
+const percentage = (value) => {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const parsed = typeof value === 'string'
+    ? Number.parseFloat(value.replace('%', '').trim())
+    : value;
+  return Number.isFinite(parsed) ? Math.min(100, Math.max(0, parsed)) : null;
+};
+
+const scoreFrom = (sources, keys) => {
+  for (const source of sources) {
+    if (!source || typeof source !== 'object') continue;
+    for (const key of keys) {
+      const score = percentage(source[key]);
+      if (score !== null) return score;
+    }
+  }
+  return null;
+};
+
+const getJobScores = (job, match) => {
+  const breakdown = match?.score_breakdown || match?.breakdown || {};
+  const sources = [match, job, breakdown];
+  const explicitSkillScoreSource = sources.find((source) => (
+    source && Object.prototype.hasOwnProperty.call(source, 'required_skills_match_score')
+  ));
+  const skillScore = explicitSkillScoreSource
+    ? percentage(explicitSkillScoreSource.required_skills_match_score)
+    : scoreFrom(sources, [
+    'skill_match_score',
+    'skills_score',
+    'required_skills_score',
+    'required_skills_match',
+    'required_skills_match_score',
+    'match_percentage',
+    'matchScore',
+    ]);
+  const semanticScore = scoreFrom(sources, [
+    'semantic_score',
+    'semantic_fit',
+    'semantic_role_fit',
+    'semantic_role_fit_score',
+    'semantic_and_role_fit',
+    'role_fit_score',
+  ]);
+  const experienceScore = scoreFrom(sources, [
+    'experience_project_score',
+    'experience_score',
+    'experience_project_relevance',
+    'experience_and_project_relevance',
+    'project_relevance_score',
+    'experience_relevance',
+  ]);
+  const suppliedAtsScore = scoreFrom(sources, [
+    'ats_score',
+    'atsScore',
+    'total_ats_fit',
+    'total_ats_score',
+    'overall_score',
+  ]);
+  const suppliedBasis = sources.find((source) => (
+    typeof source?.score_basis === 'string' && source.score_basis.trim()
+  ))?.score_basis;
+  const availableScores = [
+    [skillScore, 50],
+    [semanticScore, 30],
+    [experienceScore, 20],
+  ].filter(([score]) => score !== null);
+  const atsScore = suppliedAtsScore ?? (availableScores.length === 3
+    ? Math.round(
+        availableScores.reduce((total, [score, weight]) => total + score * weight, 0)
+        / availableScores.reduce((total, [, weight]) => total + weight, 0),
+      )
+    : null);
+
+  return {
+    skillScore,
+    semanticScore,
+    experienceScore,
+    atsScore,
+    scoreBasis: suppliedBasis || (suppliedAtsScore !== null
+      ? 'Weighted score from job match data'
+      : availableScores.length === 3
+        ? 'Weighted score from all three available evidence dimensions'
+        : skillScore !== null
+          ? 'ATS score withheld until skills, role keywords, and experience/project evidence are all available'
+          : 'ATS score unavailable'),
+  };
+};
+
+const normalizeDashboardData = (value) => {
+  const cached = value && typeof value === 'object' ? value : {};
+  const jobs = Array.isArray(cached.jobs)
+    ? cached.jobs.filter((job) => job && typeof job === 'object').map((job) => {
+        const matchData = {
+          ...job,
+          match_percentage: job.match_percentage ?? job.matchScore,
+          matching_skills: job.matchingSkills ?? job.matching_skills,
+          missing_skills: job.missingSkills ?? job.missing_skills,
+          partial_skills: job.partialSkills ?? job.partial_skills,
+          matching_keywords: job.matchingKeywords ?? job.matching_keywords,
+        };
+        const scores = getJobScores(job, matchData);
+        return {
+          ...job,
+          ...scores,
+          title: job.title || 'Untitled role',
+          company: job.company || 'Company not specified',
+          location: job.location || 'Not specified',
+          experienceRequirement: job.experience_requirement || 'Not specified',
+          description: job.description || '',
+          sourceUrl: job.sourceUrl || job.source_url || '',
+          jobType: job.jobType || job.job_type || '',
+          matchScore: scores.atsScore === null ? null : Math.round(scores.atsScore),
+          matchingSkills: normalizeList(matchData.matching_skills),
+          missingSkills: normalizeList(matchData.missing_skills),
+          partialSkills: normalizeList(matchData.partial_skills),
+          matchingKeywords: normalizeList(matchData.matching_keywords),
+          aiInsight: typeof job.aiInsight === 'string'
+            ? job.aiInsight
+            : typeof job.ai_insight === 'string' ? job.ai_insight : '',
+        };
+      })
+    : [];
+
+  return {
+    ...EMPTY_DASHBOARD,
+    ...cached,
+    jobs,
+    projects: Array.isArray(cached.projects) ? cached.projects : [],
+    appliedJobIds: Array.isArray(cached.appliedJobIds) ? cached.appliedJobIds : [],
+    priorityGaps: normalizeList(cached.priorityGaps),
+  };
+};
+
+const normalizeProjectLinks = (resumeAnalysis) => {
+  const structured = resumeAnalysis?.ai_analysis?.structured_resume || resumeAnalysis || {};
+  const projects = structured.projects || resumeAnalysis?.projects;
+  if (!Array.isArray(projects)) return [];
+
+  return projects.flatMap((project) => {
+    if (!project || typeof project !== 'object') return [];
+    const name = project.name || project.title;
+    const rawLinks = Array.isArray(project.links) ? project.links : [];
+    const links = rawLinks.flatMap((link) => {
+      const url = typeof link === 'string' ? link : link?.url;
+      if (typeof url !== 'string') return [];
+      try {
+        const parsed = new URL(url);
+        if (!['http:', 'https:'].includes(parsed.protocol)) return [];
+        return [{ url: parsed.href, label: typeof link === 'object' && link.label ? link.label : 'Project link' }];
+      } catch {
+        return [];
+      }
+    });
+    return name && links.length ? [{ name, links }] : [];
+  });
 };
 
 export default function Dashboard({ user }) {
   const [initialDashboard] = useState(() =>
     getUserCachedData(user?.id || getCurrentUserId(), 'dashboard'));
-  const [data, setData] = useState(() => initialDashboard?.data || EMPTY_DASHBOARD);
+  const [data, setData] = useState(() => normalizeDashboardData(initialDashboard?.data));
   const [loading, setLoading] = useState(() => !initialDashboard);
   const [error, setError] = useState(() => initialDashboard?.error || '');
 
@@ -44,8 +223,8 @@ export default function Dashboard({ user }) {
 
       const cachedDashboard = getUserCachedData(userId, 'dashboard');
       if (cachedDashboard) {
-        setData(cachedDashboard.data);
-        setError(cachedDashboard.error);
+        setData(normalizeDashboardData(cachedDashboard.data));
+        setError(cachedDashboard.error || '');
         setLoading(false);
         return;
       }
@@ -62,6 +241,7 @@ export default function Dashboard({ user }) {
 
           let resumeStatus = 'Not Uploaded';
           let extractedSkills = [];
+          let resumeAnalysis = {};
           if (latestResume) {
             resumeStatus = ['analyzed', 'ai_analyzed'].includes(latestResume.status)
               ? 'Analyzed'
@@ -69,18 +249,25 @@ export default function Dashboard({ user }) {
             try {
               const latestAnalysis = await loadLatestResumeAnalysis(userId);
               const parsed = latestAnalysis.analysis || {};
-              extractedSkills = parsed.skills || parsed.ai_analysis?.structured_resume?.skills || [];
+              resumeAnalysis = parsed;
+              extractedSkills = normalizeList(
+                parsed.skills || parsed.ai_analysis?.structured_resume?.skills,
+              );
             } catch (analysisError) {
               console.warn('Resume analysis is not available for dashboard stats yet.', analysisError);
             }
           }
           const skillsCount = extractedSkills.length;
+          const projects = normalizeProjectLinks(resumeAnalysis);
 
           let rankedJobs = [];
           let missingCount = 0;
           let priorityGaps = [];
           let skillGapLoaded = false;
           let matchError = '';
+          const appliedJobIds = appList
+            .map((application) => Number(application.job_id))
+            .filter(Number.isFinite);
 
           if (jobList.length > 0) {
             let matches = [];
@@ -91,44 +278,49 @@ export default function Dashboard({ user }) {
               matchError = matchRequestError.response?.data?.detail || 'Match scores are unavailable.';
             }
 
-            const matchesByJobId = new Map(matches.map((match) => [match.job_id, match]));
+            const matchesByJobId = new Map(
+              matches.map((match) => [Number(match.job_id), match]),
+            );
             const matchedJobs = jobList.map((job) => {
-              const match = matchesByJobId.get(job.id);
+              const match = matchesByJobId.get(Number(job.id));
+              const scores = getJobScores(job, match);
               return {
                 id: job.id,
-                title: job.title,
-                company: job.company,
+                title: job.title || 'Untitled role',
+                company: job.company || 'Company not specified',
                 location: job.location || 'Not specified',
-                matchScore: Number.isFinite(match?.match_percentage)
-                  ? Math.round(match.match_percentage)
-                  : null,
+                description: job.description || '',
+                sourceUrl: job.source_url || '',
+                jobType: job.job_type || '',
+                matchScore: scores.atsScore === null ? null : Math.round(scores.atsScore),
+                ...scores,
+                matchingSkills: normalizeList(match?.matching_skills),
+                missingSkills: normalizeList(match?.missing_skills),
+                partialSkills: normalizeList(match?.partial_skills || match?.partially_matching_skills),
+                matchingKeywords: normalizeList(match?.matching_keywords)
+                  .concat(normalizeList(match?.matching_skills))
+                  .filter((keyword, index, list) => list.indexOf(keyword) === index),
+                aiInsight: typeof match?.ai_insight === 'string'
+                  ? match.ai_insight
+                  : typeof match?.insight === 'string' ? match.insight : '',
               };
             });
 
-            matchedJobs.sort((a, b) => (b.matchScore ?? -1) - (a.matchScore ?? -1));
-            rankedJobs = matchedJobs.slice(0, 3);
+            matchedJobs.sort(
+              (a, b) => (b.atsScore ?? b.skillScore ?? -1) - (a.atsScore ?? a.skillScore ?? -1),
+            );
+            rankedJobs = matchedJobs.slice(0, 5);
 
-            if (latestResume && rankedJobs[0]?.matchScore !== null) {
+            if (latestResume && rankedJobs[0]?.id) {
               try {
                 const gap = await loadCachedSkillGap(userId, rankedJobs[0].id);
-                missingCount = gap.skill_gap_count ?? 0;
-                priorityGaps = (gap.missing_skills || []).slice(0, 3);
+                missingCount = Number.isFinite(gap?.skill_gap_count) ? gap.skill_gap_count : 0;
+                priorityGaps = normalizeList(gap?.missing_skills).slice(0, 3);
                 skillGapLoaded = true;
-              } catch {
-                missingCount = 0;
-                priorityGaps = [];
+              } catch (gapError) {
+                console.warn('Skill gap data is not available for the top job yet.', gapError);
               }
             }
-          }
-
-          const skillBars = [];
-          if (extractedSkills.length > 0) {
-            skillBars.push({ name: 'Core Extracted Skills', pct: Math.min(100, skillsCount * 12) });
-          }
-          const topJob = rankedJobs.find((job) => job.matchScore !== null);
-          if (topJob) skillBars.push({ name: 'Top Role Match Readiness', pct: topJob.matchScore });
-          if (skillGapLoaded) {
-            skillBars.push({ name: 'Skill Gap Coverage', pct: Math.max(0, 100 - missingCount * 15) });
           }
 
           return {
@@ -141,7 +333,8 @@ export default function Dashboard({ user }) {
               skillGapLoaded,
               applicationsCount: appList.length,
               jobs: rankedJobs,
-              skillBars,
+              projects,
+              appliedJobIds,
             },
             error: matchError,
           };
@@ -170,8 +363,39 @@ export default function Dashboard({ user }) {
     };
   }, [user?.id, user?.name]);
 
-  const topJob = data.jobs.find((job) => job.matchScore !== null);
-  const topMatch = topJob?.matchScore ?? 0;
+  const [applyingJobId, setApplyingJobId] = useState(null);
+  const [applyFeedback, setApplyFeedback] = useState('');
+  const [showJobDescription, setShowJobDescription] = useState(false);
+  const [localAppliedJobIds, setLocalAppliedJobIds] = useState([]);
+  const topJob = data.jobs[0] || null;
+  const scoreRows = [
+    { label: 'Required Skills Match', score: topJob?.skillScore ?? null, weight: '50%' },
+    { label: 'Role Keyword Overlap', score: topJob?.semanticScore ?? null, weight: '30%' },
+    { label: 'Experience & Project Relevance', score: topJob?.experienceScore ?? null, weight: '20%' },
+  ];
+  const activeJobApplied = topJob
+    && (data.appliedJobIds || []).concat(localAppliedJobIds).includes(Number(topJob.id));
+
+  const handleQuickApply = async () => {
+    if (!topJob || !user?.id || activeJobApplied) return;
+    setApplyingJobId(topJob.id);
+    setApplyFeedback('');
+    try {
+      await careerApi.saveApplication(user.id, Number(topJob.id), 'Quick applied from Dashboard');
+      setLocalAppliedJobIds((currentIds) => [...currentIds, Number(topJob.id)]);
+      setData((currentData) => ({
+        ...currentData,
+        applicationsCount: currentData.applicationsCount + 1,
+      }));
+      setApplyFeedback('Added to your Applications as a saved job.');
+    } catch (applyError) {
+      setApplyFeedback(
+        applyError.response?.data?.detail || 'Could not save this job. Please try again.',
+      );
+    } finally {
+      setApplyingJobId(null);
+    }
+  };
 
   const stats = [
     {
@@ -187,7 +411,11 @@ export default function Dashboard({ user }) {
       value: `${data.jobs.length} Roles`,
       sub: data.jobs.length === 0
         ? 'No matches yet'
-        : topJob ? `Top match: ${topMatch}%` : 'Match scores unavailable',
+        : topJob?.atsScore !== null && topJob?.atsScore !== undefined
+          ? `Top ATS fit: ${Math.round(topJob.atsScore)}%`
+          : topJob?.skillScore !== null && topJob?.skillScore !== undefined
+            ? `Top skill match: ${Math.round(topJob.skillScore)}%`
+            : 'Match scores unavailable',
       color: '#a5b4fc',
       icon: Briefcase,
       to: '/jobs',
@@ -248,98 +476,228 @@ export default function Dashboard({ user }) {
         ))}
       </div>
 
-      {/* Middle Visual Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '18px' }}>
-        {/* Radial Resume Match Ring */}
-        <div className="ai-card" style={{ padding: '24px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-          <div style={{ width: '100%', fontSize: '15px', fontWeight: '700', color: '#f8fafc', marginBottom: '18px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Sparkles size={16} color="#67e8f9" /> Resume Skill Match
-          </div>
-          <div
-            style={{
-              width: '156px',
-              height: '156px',
-              borderRadius: '50%',
-              background:
-                topMatch > 0
-                  ? `conic-gradient(#67e8f9 0% ${topMatch * 0.55}%, #6366f1 ${topMatch * 0.55}% ${topMatch}%, rgba(30,41,59,0.8) ${topMatch}% 100%)`
-                  : 'rgba(30, 41, 59, 0.8)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: topMatch > 0 ? '0 0 28px rgba(34, 211, 238, 0.25)' : 'none',
-            }}
-          >
-            <div style={{ width: '124px', height: '124px', borderRadius: '50%', background: '#0b1120', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-              <span style={{ fontSize: '30px', fontWeight: '800', color: '#f8fafc' }}>
-                {data.jobs.length > 0 && !topJob ? '—' : `${topMatch}%`}
-              </span>
-              <span style={{ fontSize: '11px', color: '#67e8f9', fontWeight: '600' }}>TOP MATCH</span>
+      <section className="dashboard-job-section" aria-label="Job match details">
+        <article className="ai-card dashboard-active-job">
+          <div className="dashboard-section-heading">
+            <div>
+              <span className="dashboard-eyebrow"><Sparkles size={14} /> Active Job</span>
+              {topJob ? (
+                <>
+                  <h2>{topJob.title}</h2>
+                  <p>{topJob.company} · {topJob.location}{topJob.jobType ? ` · ${topJob.jobType}` : ''}</p>
+                  <p>Experience required: {topJob.experienceRequirement || 'Not specified'}</p>
+                </>
+              ) : (
+                <h2>Job match details</h2>
+              )}
             </div>
+            {topJob && (
+              <span className="dashboard-ats-badge" title={topJob.scoreBasis}>
+                {topJob.atsScore === null ? 'ATS —' : `ATS ${Math.round(topJob.atsScore)}%`}
+              </span>
+            )}
           </div>
-        </div>
 
-        {/* Glowing Skill Gap Progress Bars */}
-        <div className="ai-card" style={{ padding: '24px' }}>
-          <div style={{ fontSize: '15px', fontWeight: '700', color: '#f8fafc', marginBottom: '16px' }}>
-            Skill Readiness Breakdown
-          </div>
-          {data.skillBars.length > 0 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              {data.skillBars.map((bar) => (
-                <div key={bar.name}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', marginBottom: '6px' }}>
-                    <span style={{ color: '#cbd5e1' }}>{bar.name}</span>
-                    <span style={{ color: '#67e8f9', fontWeight: '700' }}>{bar.pct}%</span>
-                  </div>
-                  <div style={{ width: '100%', height: '8px', background: 'rgba(30, 41, 59, 0.9)', borderRadius: '999px', overflow: 'hidden' }}>
-                    <div
-                      style={{
-                        width: `${bar.pct}%`,
-                        height: '100%',
-                        background: 'linear-gradient(90deg, #6366f1, #67e8f9)',
-                        borderRadius: '999px',
-                        boxShadow: '0 0 10px rgba(34, 211, 238, 0.45)',
-                      }}
-                    />
+          {topJob ? (
+            <>
+              <div className="dashboard-active-summary">
+                <div
+                  className="dashboard-ats-ring"
+                  role="progressbar"
+                  aria-label="Estimated ATS fit"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={topJob.atsScore ?? undefined}
+                  style={{
+                    '--dashboard-ats-progress': `${topJob.atsScore ?? 0}%`,
+                  }}
+                >
+                  <div className="dashboard-ats-ring-center">
+                    <strong>{topJob.atsScore === null ? '—' : `${Math.round(topJob.atsScore)}%`}</strong>
+                    <span>ATS FIT</span>
                   </div>
                 </div>
-              ))}
-            </div>
+
+                <div className="dashboard-score-breakdown">
+                  <h3>ATS Score Breakdown</h3>
+                  {scoreRows.map((row) => (
+                    <div className="dashboard-score-row" key={row.label}>
+                      <div className="dashboard-score-label">
+                        <span>{row.label} <small>{row.weight} weight</small></span>
+                        <strong>{row.score === null ? '—' : `${Math.round(row.score)}%`}</strong>
+                      </div>
+                      <div className="dashboard-progress-track">
+                        <div style={{ width: `${row.score ?? 0}%` }} />
+                      </div>
+                    </div>
+                  ))}
+                  <p className="dashboard-score-note">{topJob.scoreBasis}</p>
+                </div>
+              </div>
+
+              <div className="dashboard-match-columns">
+                <section className="dashboard-match-block">
+                  <h3><CheckCircle2 size={14} /> Matched Skills</h3>
+                  <div className="dashboard-skill-pills">
+                    {topJob.matchingSkills.length
+                      ? topJob.matchingSkills.map((skill) => (
+                          <span className="matched" key={skill}>{skill}</span>
+                        ))
+                      : <p>No matched skills returned by the API.</p>}
+                  </div>
+                </section>
+                <section className="dashboard-match-block">
+                  <h3><X size={14} /> Missing / Partial</h3>
+                  <div className="dashboard-skill-pills">
+                    {topJob.partialSkills.map((skill) => (
+                      <span className="partial" key={`partial-${skill}`}>{skill} · Partial</span>
+                    ))}
+                    {topJob.missingSkills.map((skill) => (
+                      <span className="missing" key={`missing-${skill}`}>{skill}</span>
+                    ))}
+                    {!topJob.partialSkills.length && !topJob.missingSkills.length && (
+                      <p>No missing skills reported.</p>
+                    )}
+                  </div>
+                </section>
+              </div>
+
+              <div className="dashboard-insight">
+                <h3><Sparkles size={14} /> Evidence-based Insight</h3>
+                <p>
+                  {topJob.aiInsight
+                    || `Skill-based insight: ${topJob.matchingSkills.length} required skills matched and ${topJob.missingSkills.length} missing. Detailed semantic and experience scoring is unavailable.`}
+                </p>
+                <div className="dashboard-keywords">
+                  <strong>Matching keywords</strong>
+                  <div className="dashboard-skill-pills">
+                    {topJob.matchingKeywords.length
+                      ? topJob.matchingKeywords.map((keyword) => (
+                          <span className="keyword" key={keyword}>{keyword}</span>
+                        ))
+                      : <span className="dashboard-muted">No matching keywords available.</span>}
+                  </div>
+                </div>
+              </div>
+
+              <div className="dashboard-projects">
+                <h3><BadgeCheck size={14} /> Verified Projects</h3>
+                {data.projects.length ? (
+                  <ul>
+                    {data.projects.slice(0, 3).map((project) => (
+                      <li key={project.name}>
+                        <span>{project.name}</span>
+                        <div>
+                          {project.links.map((link) => (
+                            <a href={link.url} key={link.url} target="_blank" rel="noopener noreferrer">
+                              {link.label} <ExternalLink size={11} />
+                            </a>
+                          ))}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p>No linked projects were found in the analyzed resume.</p>
+                )}
+                <small>Project links are extracted from your resume and are not independently verified.</small>
+              </div>
+
+              {showJobDescription && (
+                <div className="dashboard-job-description">
+                  <h3><FileText size={14} /> Job Description</h3>
+                  <p>{topJob.description || 'No job description was provided.'}</p>
+                  {topJob.sourceUrl && (
+                    <a href={topJob.sourceUrl} target="_blank" rel="noopener noreferrer">
+                      Open original listing <ArrowUpRight size={12} />
+                    </a>
+                  )}
+                </div>
+              )}
+
+              <footer className="dashboard-ats-footer">
+                <div>
+                  <strong>Total ATS Fit: {topJob.atsScore === null ? '—' : `${Math.round(topJob.atsScore)}%`}</strong>
+                  <span>{topJob.scoreBasis}</span>
+                </div>
+                <div className="dashboard-job-actions">
+                  <button
+                    type="button"
+                    className="dashboard-apply-button"
+                    onClick={handleQuickApply}
+                    disabled={Boolean(activeJobApplied) || applyingJobId === topJob.id}
+                  >
+                    {applyingJobId === topJob.id
+                      ? 'Saving...'
+                      : activeJobApplied ? 'Already in Applications' : 'Quick Apply via CareerPath'}
+                  </button>
+                  <button
+                    type="button"
+                    className="dashboard-secondary-button"
+                    onClick={() => setShowJobDescription((visible) => !visible)}
+                    aria-expanded={showJobDescription}
+                  >
+                    <FileText size={13} /> {showJobDescription ? 'Hide Job Description' : 'View Job Description'}
+                  </button>
+                  <Link to="/improve" className="dashboard-optimize-button">
+                    <Sparkles size={13} /> Optimize Resume for 100%
+                  </Link>
+                </div>
+                {applyFeedback && <p className="dashboard-apply-feedback" role="status">{applyFeedback}</p>}
+              </footer>
+            </>
           ) : (
-            <div style={{ color: '#94a3b8', fontSize: '13px', padding: '24px 0' }}>
-              No skill telemetry yet. Upload your resume to analyze readiness.
+            <div className="dashboard-empty-job">
+              <p>No active job match is available yet.</p>
+              <Link to="/jobs">Explore job opportunities <ArrowRight size={13} /></Link>
             </div>
           )}
-        </div>
+        </article>
 
-        {/* Top Ranked Job Matches */}
-        <div className="ai-card" style={{ padding: '24px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-            <span style={{ fontSize: '15px', fontWeight: '700', color: '#f8fafc' }}>Top Job Matches</span>
-            <Link to="/jobs" style={{ fontSize: '12px', color: '#67e8f9', textDecoration: 'none', fontWeight: '600' }}>View all →</Link>
+        <article className="ai-card dashboard-opportunities">
+          <div className="dashboard-opportunities-heading">
+            <div>
+              <h2>Best-Matched Job Opportunities</h2>
+              <p>ATS scores use multiple available evidence dimensions; skill-only matches are not labeled ATS.</p>
+            </div>
+            <Link to="/jobs">View all <ArrowRight size={13} /></Link>
           </div>
-          {data.jobs.length > 0 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+
+          {data.jobs.length ? (
+            <div className="dashboard-opportunity-list">
               {data.jobs.map((job) => (
-                <div key={job.id} style={{ background: 'rgba(15, 23, 42, 0.9)', border: '1px solid rgba(99, 102, 241, 0.22)', borderRadius: '12px', padding: '14px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                    <span style={{ fontWeight: '700', fontSize: '14px', color: '#f8fafc' }}>{job.title}</span>
-                    <span style={{ background: 'rgba(34, 211, 238, 0.15)', color: '#67e8f9', padding: '3px 9px', borderRadius: '999px', fontSize: '12px', fontWeight: '700' }}>
-                      {job.matchScore === null ? 'Unavailable' : `${job.matchScore}%`}
+                <article className="dashboard-opportunity" key={job.id}>
+                  <div className="dashboard-opportunity-top">
+                    <div>
+                      <h3>{job.title}</h3>
+                      <p>{job.company} · {job.location}</p>
+                    </div>
+                    <span title={job.scoreBasis}>
+                      {job.atsScore === null
+                        ? job.skillScore === null ? 'ATS —' : `${Math.round(job.skillScore)}% skill`
+                        : `${Math.round(job.atsScore)}% ATS`}
                     </span>
                   </div>
-                  <div style={{ fontSize: '12px', color: '#b0bdcf' }}>{job.company} · {job.location}</div>
-                </div>
+                  <div className="dashboard-opportunity-breakdown">
+                    <span>Skills <strong>{job.skillScore === null ? '—' : `${Math.round(job.skillScore)}%`}</strong></span>
+                    <span>Semantic <strong>{job.semanticScore === null ? '—' : `${Math.round(job.semanticScore)}%`}</strong></span>
+                    <span>Experience <strong>{job.experienceScore === null ? '—' : `${Math.round(job.experienceScore)}%`}</strong></span>
+                  </div>
+                  <p className="dashboard-opportunity-skills">
+                    {job.matchingSkills.length
+                      ? `Matched: ${job.matchingSkills.slice(0, 4).join(', ')}`
+                      : 'Skill match details unavailable.'}
+                  </p>
+                </article>
               ))}
             </div>
           ) : (
-            <div style={{ color: '#94a3b8', fontSize: '13px', padding: '24px 0' }}>
-              No jobs available yet. Check Job Discovery for live listings.
+            <div className="dashboard-empty-job">
+              <p>No jobs available yet. Check Job Discovery for live listings.</p>
             </div>
           )}
-        </div>
-      </div>
+        </article>
+      </section>
     </div>
   );
 }

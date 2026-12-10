@@ -67,20 +67,32 @@ export default function Jobs() {
               const matched = match?.matching_skills || [];
               const missing = match?.missing_skills || [];
               const totalReq = matched.length + missing.length;
-              const matchScore = Number.isFinite(match?.match_percentage)
+              const matchScore = totalReq > 0 && Number.isFinite(match?.match_percentage)
                 ? Math.round(match.match_percentage)
                 : null;
+              const atsScore = Number.isFinite(match?.ats_score) ? Math.round(match.ats_score) : null;
 
               return {
                 id: job.id,
                 title: job.title,
                 company: job.company,
                 location: job.location || 'Not specified',
+                experienceRequirement: job.experience_requirement || 'Not specified',
                 workMode: job.job_type || 'Not specified',
                 source: job.source || 'CareerPath',
                 date: job.created_at ? job.created_at.slice(0, 10) : 'Date unavailable',
                 applyUrl: job.source_url || '',
                 matchScore,
+                atsScore,
+                scoreBasis: match?.score_basis || '',
+                skillScore: Object.prototype.hasOwnProperty.call(match || {}, 'required_skills_match_score')
+                  ? (Number.isFinite(match?.required_skills_match_score)
+                    ? match.required_skills_match_score : null)
+                  : matchScore,
+                roleScore: Number.isFinite(match?.semantic_role_fit_score)
+                  ? match.semantic_role_fit_score : null,
+                experienceScore: Number.isFinite(match?.experience_project_relevance_score)
+                  ? match.experience_project_relevance_score : null,
                 matchedSkills: matched,
                 missingSkills: missing,
                 matchError: matchScore === null
@@ -93,7 +105,13 @@ export default function Jobs() {
               };
             });
 
-            enriched.sort((a, b) => (b.matchScore ?? -1) - (a.matchScore ?? -1));
+            enriched.sort((a, b) => {
+              const aHasAtsScore = Number.isFinite(a.atsScore);
+              const bHasAtsScore = Number.isFinite(b.atsScore);
+              if (aHasAtsScore && bHasAtsScore) return b.atsScore - a.atsScore;
+              if (aHasAtsScore !== bHasAtsScore) return aHasAtsScore ? -1 : 1;
+              return (b.matchScore ?? -1) - (a.matchScore ?? -1);
+            });
             return enriched;
           }),
           loadCachedApplications(userId),
@@ -144,7 +162,7 @@ export default function Jobs() {
       <p style={{ color: '#b0bdcf', marginBottom: '20px', fontSize: '14px' }}>
         {loading
           ? 'Fetching jobs and calculating skill match scores...'
-          : 'Explore job listings ranked by real skill overlap, transparent score breakdowns, and match reasons.'}
+          : 'Listings use weighted ATS scores when multiple evidence dimensions are available; otherwise, the skill match is shown separately.'}
       </p>
 
       {error && (
@@ -195,6 +213,7 @@ export default function Jobs() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
         {filteredJobs.map((job) => {
           const isSaved = savedIds.includes(job.id);
+          const atsScore = Number.isFinite(job.atsScore) ? job.atsScore : null;
           return (
             <div key={job.id} className="ai-card" style={{ padding: '22px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', marginBottom: '14px' }}>
@@ -207,6 +226,7 @@ export default function Jobs() {
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
                       <MapPin size={14} color="#67e8f9" /> {job.location} ({job.workMode})
                     </span>
+                    <span>Experience required: {job.experienceRequirement || 'Not specified'}</span>
                     <span>Source: {job.source} · {job.date}</span>
                   </div>
                 </div>
@@ -223,12 +243,20 @@ export default function Jobs() {
                     boxShadow: '0 0 14px rgba(34, 211, 238, 0.2)',
                   }}
                 >
-                  Match Score: {job.matchScore === null ? 'Unavailable' : `${job.matchScore}%`}
+                  {atsScore === null
+                    ? `Skill Match: ${job.matchScore === null ? 'Unavailable' : `${job.matchScore}%`}`
+                    : `ATS Fit: ${atsScore}%`}
                 </div>
               </div>
 
               {/* Match Breakdown & Reasons */}
               <div style={{ background: 'rgba(9, 13, 22, 0.65)', border: '1px solid rgba(148, 163, 184, 0.14)', borderRadius: '12px', padding: '14px', marginBottom: '16px', fontSize: '13px' }}>
+                {atsScore !== null && (
+                  <div style={{ marginBottom: '8px', color: '#b0bdcf' }}>
+                    Skill match {Number.isFinite(job.skillScore) ? job.skillScore : '—'}% · Role keywords {Number.isFinite(job.roleScore) ? job.roleScore : '—'}% · Experience/projects {Number.isFinite(job.experienceScore) ? job.experienceScore : '—'}%
+                    <div style={{ marginTop: '4px' }}>{job.scoreBasis}</div>
+                  </div>
+                )}
                 <div style={{ marginBottom: '6px', color: '#cbd5e1' }}>
                   <strong style={{ color: '#6ee7b7' }}>Matched Skills:</strong>{' '}
                   {job.matchScore === null ? 'Unavailable' : job.matchedSkills.length > 0 ? job.matchedSkills.join(', ') : 'None'}

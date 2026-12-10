@@ -4,7 +4,12 @@ from pathlib import Path
 
 from database import SessionLocal
 from models import Job, Skill
-from job_parser import normalize_skill
+from job_parser import (
+    append_experience_requirement,
+    format_experience_row,
+    get_experience_requirement,
+    normalize_skill,
+)
 
 
 CSV_FILE = Path(__file__).parent / "data" / "raw_jobs.csv"
@@ -60,7 +65,16 @@ def process_jobs():
                         Job.location == location
                     ).first()
 
+                experience_requirement = format_experience_row(row)
                 if existing_job:
+                    if (
+                        experience_requirement
+                        and not get_experience_requirement(existing_job.description)
+                    ):
+                        existing_job.description = append_experience_requirement(
+                            existing_job.description,
+                            experience_requirement,
+                        )
                     skipped += 1
                     continue
 
@@ -68,6 +82,7 @@ def process_jobs():
                 description = (
                     f"Source: {clean_value(row.get('source'))}\n"
                     f"Original Job ID: {clean_value(row.get('job_id'))}\n"
+                    f"Experience Required: {experience_requirement or 'Not specified'}\n"
                     f"Minimum Experience: {clean_value(row.get('min_experience_years'))} years\n"
                     f"Maximum Experience: {clean_value(row.get('max_experience_years'))} years\n"
                     f"Required Degree: {clean_value(row.get('degree_required'))}\n"

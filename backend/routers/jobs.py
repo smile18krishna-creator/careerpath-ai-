@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from database import get_db
+from job_parser import append_experience_requirement
 from models import Job, Skill, User
 from schemas import JobCreate, JobResponse, JobSkillCreate, SkillResponse
 from security import get_current_user
@@ -25,7 +26,10 @@ def create_job(
         company=job_data.company,
         location=job_data.location,
         job_type=job_data.job_type,
-        description=job_data.description,
+        description=append_experience_requirement(
+            job_data.description,
+            job_data.experience_requirement,
+        ),
         source_url=job_data.source_url
     )
 

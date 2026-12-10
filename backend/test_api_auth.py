@@ -229,8 +229,12 @@ def test_batch_job_matching_returns_scores_for_all_jobs(client_and_users):
     assert full_stack_match["match_percentage"] == 66.67
     assert full_stack_match["matching_skills"] == ["python", "react"]
     assert full_stack_match["missing_skills"] == ["sql"]
+    assert full_stack_match["required_skills_match_score"] == 67
+    assert full_stack_match["ats_score"] is None
     assert matches[jobs[1].id]["match_percentage"] == 100
     assert matches[jobs[2].id]["match_percentage"] == 0
+    assert matches[jobs[2].id]["required_skills_match_score"] is None
+    assert matches[jobs[2].id]["ats_score"] is None
 
     single_match = client.get(f"/api/matching/{first_user.id}/{jobs[0].id}")
     assert single_match.status_code == 200

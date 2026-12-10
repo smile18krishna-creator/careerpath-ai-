@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Check, Copy, RefreshCw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, Copy, RefreshCw, Search, Sparkles, TrendingUp } from 'lucide-react';
 import {
   careerApi,
   getCurrentUserId,
@@ -9,65 +9,74 @@ import {
   setUserCachedData,
 } from '../services/api';
 
-// Normalize Member 3's fix_my_resume Pydantic output into UI card items
 function mapFixMyResumeToCards(fixData) {
   if (!fixData) return [];
 
-  // Case 1: Array of objects [{ section, original, suggested / improved / rewritten }, ...]
   if (Array.isArray(fixData)) {
-    return fixData.map((entry, idx) => {
+    return fixData.map((entry, index) => {
       if (typeof entry === 'string') {
         return {
-          id: `ai-fix-${idx}`,
+          id: `ai-fix-${index}`,
           section: 'Suggestion',
           original: '',
           suggested: entry,
+          priority: 'Medium',
+          reason: '',
+          keywords: [],
           accepted: false,
         };
       }
+
+      const keywords = entry.keywords_added || entry.keywords || [];
       return {
-        id: `ai-fix-${idx}`,
+        id: `ai-fix-${index}`,
         section: entry.section || entry.area || entry.category || 'Suggestion',
-        original: entry.original || entry.before || entry.current || '',
-        suggested: entry.suggested || entry.improved || entry.rewritten || entry.after || entry.recommendation || JSON.stringify(entry),
+        original: entry.original_text || entry.original || entry.before || entry.current || '',
+        suggested: entry.suggested_text
+          || entry.suggested
+          || entry.improved
+          || entry.rewritten
+          || entry.after
+          || entry.recommendation
+          || JSON.stringify(entry),
+        priority: ['High', 'Medium', 'Low'].includes(entry.priority) ? entry.priority : 'Medium',
+        reason: entry.reason || entry.explanation || '',
+        keywords: Array.isArray(keywords) ? keywords.filter((keyword) => typeof keyword === 'string') : [],
         accepted: false,
       };
     });
   }
 
-  // Case 2: Object / Dict { improvements: [...], summary: "...", bullet_rewrites: [...] }
   if (typeof fixData === 'object') {
     const listCandidate =
-      fixData.improvements ||
-      fixData.suggestions ||
-      fixData.rewrites ||
-      fixData.edits ||
-      fixData.items;
+      fixData.improvements
+      || fixData.suggestions
+      || fixData.rewrites
+      || fixData.edits
+      || fixData.items;
 
-    if (Array.isArray(listCandidate)) {
-      return mapFixMyResumeToCards(listCandidate);
-    }
+    if (Array.isArray(listCandidate)) return mapFixMyResumeToCards(listCandidate);
 
-    // Key-value sections e.g. { summary: "...", experience: "..." }
-    const entries = Object.entries(fixData).filter(([, val]) => val);
-    return entries.map(([key, val], idx) => {
-      if (typeof val === 'object' && !Array.isArray(val)) {
-        return {
-          id: `ai-fix-${idx}`,
-          section: key.replace(/_/g, ' '),
-          original: val.original || val.before || '',
-          suggested: val.suggested || val.improved || val.after || JSON.stringify(val),
-          accepted: false,
-        };
-      }
-      return {
-        id: `ai-fix-${idx}`,
+    return Object.entries(fixData)
+      .filter(([, value]) => value)
+      .map(([key, value], index) => ({
+        id: `ai-fix-${index}`,
         section: key.replace(/_/g, ' '),
-        original: '',
-        suggested: Array.isArray(val) ? val.join(' • ') : String(val),
+        original: typeof value === 'object' && !Array.isArray(value)
+          ? value.original_text || value.original || value.before || ''
+          : '',
+        suggested: typeof value === 'object' && !Array.isArray(value)
+          ? value.suggested_text || value.suggested || value.improved || value.after || JSON.stringify(value)
+          : Array.isArray(value) ? value.join(' • ') : String(value),
+        priority: typeof value === 'object' && ['High', 'Medium', 'Low'].includes(value.priority)
+          ? value.priority
+          : 'Medium',
+        reason: typeof value === 'object' ? value.reason || '' : '',
+        keywords: typeof value === 'object' && Array.isArray(value.keywords_added)
+          ? value.keywords_added.filter((keyword) => typeof keyword === 'string')
+          : [],
         accepted: false,
-      };
-    });
+      }));
   }
 
   return [];
@@ -79,11 +88,11 @@ export default function Improve() {
   const [items, setItems] = useState(() =>
     mapFixMyResumeToCards(initialFixes?.aiAnalysis?.main_section?.fix_my_resume));
   const [targetRole, setTargetRole] = useState('');
+  const [activeFilter, setActiveFilter] = useState('all');
   const [loadingAi, setLoadingAi] = useState(() => !initialFixes);
   const [error, setError] = useState('');
   const [copiedId, setCopiedId] = useState('');
 
-  // Load existing AI fix_my_resume data on mount
   useEffect(() => {
     const fetchExistingFixes = async () => {
       const userId = getCurrentUserId();
@@ -100,12 +109,10 @@ export default function Improve() {
           return;
         }
 
-        const activeId = String(cachedFixes.resume.resume_id);
-        setResumeId(activeId);
-        const fixData = cachedFixes.aiAnalysis?.main_section?.fix_my_resume;
-        setItems(mapFixMyResumeToCards(fixData));
-      } catch (err) {
-        setError(err.response?.data?.detail || 'Could not load resume suggestions.');
+        setResumeId(String(cachedFixes.resume.resume_id));
+        setItems(mapFixMyResumeToCards(cachedFixes.aiAnalysis?.main_section?.fix_my_resume));
+      } catch (loadError) {
+        setError(loadError.response?.data?.detail || 'Could not load resume suggestions.');
       } finally {
         setLoadingAi(false);
       }
@@ -119,121 +126,186 @@ export default function Improve() {
       setError('No uploaded resume found. Please upload a resume first.');
       return;
     }
+
     const userId = getCurrentUserId();
     const cachedResumeAnalysis = getUserCachedData(userId, 'resumeAnalysis');
     setLoadingAi(true);
     setError('');
+
     try {
       const { data } = await careerApi.analyzeResumeWithAI(resumeId, targetRole.trim() || null);
-      const fixData = data?.ai_analysis?.main_section?.fix_my_resume;
-      const mapped = mapFixMyResumeToCards(fixData);
+      const aiAnalysis = data?.ai_analysis;
+      const mapped = mapFixMyResumeToCards(aiAnalysis?.main_section?.fix_my_resume);
       setItems(mapped);
+      setActiveFilter('all');
       setUserCachedData(userId, 'resumeFixes', {
         resume: getStoredResumeMetadata(userId) || { resume_id: Number(resumeId) },
-        aiAnalysis: data?.ai_analysis || null,
+        aiAnalysis: aiAnalysis || null,
       });
+
       if (cachedResumeAnalysis) {
         setUserCachedData(userId, 'resumeAnalysis', {
           ...cachedResumeAnalysis,
           analysis: {
             ...cachedResumeAnalysis.analysis,
-            suggested_roles: data?.ai_analysis?.suggested_roles
-              || data?.ai_analysis?.main_section?.important_features?.suggested_roles
+            suggested_roles: aiAnalysis?.suggested_roles
+              || aiAnalysis?.main_section?.important_features?.suggested_roles
               || cachedResumeAnalysis.analysis?.suggested_roles,
-            ai_analysis: data?.ai_analysis || null,
+            ai_analysis: aiAnalysis || null,
           },
         });
       }
-      if (mapped.length > 0) {
-        setError('');
-      } else {
-        setError('Gemini returned no rewrite items for this resume.');
-      }
-    } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to generate AI resume fixes. Check backend Gemini API key.');
+
+      if (!mapped.length) setError('Gemini returned no rewrite items for this resume.');
+    } catch (requestError) {
+      setError(
+        requestError.response?.data?.detail
+          || 'Failed to generate AI resume fixes. Check backend Gemini API key.',
+      );
     } finally {
       setLoadingAi(false);
     }
   };
 
-  const toggleAccept = (id) => {
-    setItems(items.map((item) => (item.id === id ? { ...item, accepted: !item.accepted } : item)));
+  const acceptSuggestion = (id) => {
+    setItems((currentItems) =>
+      currentItems.map((item) => (item.id === id ? { ...item, accepted: true } : item)));
   };
 
-  const handleCopy = (id, text) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(''), 1500);
+  const handleCopy = async (id, text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId(''), 1500);
+    } catch {
+      setError('Could not copy the suggestion. Check clipboard permissions and try again.');
+    }
   };
+
+  const visibleItems = items;
+  const reviewCount = visibleItems.filter((item) => !item.accepted).length;
+  const highPriorityCount = visibleItems.filter((item) => item.priority === 'High').length;
+  const filteredItems = visibleItems.filter((item) => {
+    if (activeFilter === 'high') return item.priority === 'High';
+    if (activeFilter === 'review') return !item.accepted;
+    return true;
+  });
+
+  const filters = [
+    { id: 'all', label: 'All Fixes', count: visibleItems.length },
+    { id: 'high', label: 'High Priority', count: highPriorityCount },
+    { id: 'review', label: 'Review Needed', count: reviewCount },
+  ];
 
   return (
-    <div style={{ maxWidth: '940px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '14px', marginBottom: '22px' }}>
-        <div>
-          <h1 style={{ fontSize: '24px', fontWeight: '700', color: '#f8fafc', marginBottom: '6px' }}>Fix My Resume</h1>
-          <p style={{ color: '#b0bdcf', fontSize: '14px' }}>
-            Review clearer wording and role-relevant keywords side-by-side using Gemini AI.
-          </p>
+    <section className="improve-page">
+      <header className="improve-header">
+        <div className="improve-heading">
+          <h1>Fix My Resume <Sparkles size={19} aria-hidden="true" /></h1>
+          <p>Review clearer wording and role-relevant keywords side-by-side using Gemini AI.</p>
         </div>
 
-        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <input
-            type="text"
-            placeholder="Target role (optional)"
-            value={targetRole}
-            onChange={(e) => setTargetRole(e.target.value)}
-            className="ai-input"
-            style={{ width: '210px' }}
-          />
-          <button type="button" onClick={handleRunFixMyResume} disabled={loadingAi} className="ai-btn-primary">
-            <RefreshCw size={15} /> {loadingAi ? 'Analyzing...' : 'Generate AI Fixes'}
+        <div className="improve-controls">
+          <label className="improve-role-input">
+            <Search size={16} aria-hidden="true" />
+            <input
+              type="text"
+              aria-label="Target role"
+              placeholder="Target Role (e.g., Software Engineer, Product Manager)"
+              value={targetRole}
+              onChange={(event) => setTargetRole(event.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={handleRunFixMyResume}
+            disabled={loadingAi}
+            className="ai-btn-primary improve-generate-button"
+          >
+            {loadingAi ? <RefreshCw size={15} className="improve-spinning" /> : <Sparkles size={15} />}
+            {loadingAi ? 'Analyzing...' : 'Generate AI Fixes'}
           </button>
         </div>
-      </div>
+      </header>
 
-      {error && (
-        <div style={{ marginBottom: '16px', padding: '12px 14px', background: 'rgba(239, 68, 68, 0.14)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '10px', color: '#fca5a5', fontSize: '13px' }}>
-          {error}
+      {error && <div className="improve-message improve-error" role="alert">{error}</div>}
+      {loadingAi && (
+        <div className="improve-message improve-loading" role="status">
+          <RefreshCw size={15} className="improve-spinning" />
+          Loading your resume suggestions...
         </div>
       )}
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', marginBottom: '26px' }}>
-        {items.map((item) => (
-          <div
-            key={item.id}
-            className="ai-card"
-            style={{
-              padding: '20px',
-              borderColor: item.accepted ? 'rgba(52, 211, 153, 0.55)' : undefined,
-            }}
+      <div className="improve-tabs" role="tablist" aria-label="Filter resume suggestions">
+        {filters.map((filter) => (
+          <button
+            key={filter.id}
+            type="button"
+            role="tab"
+            aria-selected={activeFilter === filter.id}
+            className={`improve-tab${activeFilter === filter.id ? ' is-active' : ''}`}
+            onClick={() => setActiveFilter(filter.id)}
           >
-            <div style={{ fontSize: '12px', fontWeight: '700', color: '#67e8f9', marginBottom: '12px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-              {item.section}
-            </div>
+            {filter.label} <span>({filter.count})</span>
+          </button>
+        ))}
+      </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px', marginBottom: '16px' }}>
-              {item.original && (
-                <div style={{ background: 'rgba(9, 13, 22, 0.65)', border: '1px solid rgba(148, 163, 184, 0.15)', padding: '14px', borderRadius: '12px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: '600', color: '#b0bdcf', marginBottom: '6px' }}>Original Text</div>
-                  <div style={{ fontSize: '14px', color: '#cbd5e1', lineHeight: 1.5 }}>{item.original}</div>
-                </div>
-              )}
-
-              <div style={{ background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(52, 211, 153, 0.3)', padding: '14px', borderRadius: '12px' }}>
-                <div style={{ fontSize: '12px', fontWeight: '600', color: '#6ee7b7', marginBottom: '6px' }}>AI Suggested Edit</div>
-                <div style={{ fontSize: '14px', color: '#ecfdf5', fontWeight: '500', lineHeight: 1.5 }}>{item.suggested}</div>
+      <div className="improve-list">
+        {filteredItems.map((item) => (
+          <article className="improve-card" key={item.id}>
+            <div className="improve-card-header">
+              <div className="improve-card-labels">
+                <h2>{item.section}</h2>
+                <span className={`improve-priority priority-${item.priority.toLowerCase()}`}>
+                  {item.priority} Priority
+                </span>
+                <span className="improve-ai-badge"><Sparkles size={12} /> AI Suggested Edit</span>
               </div>
+              <span className={`improve-status${item.accepted ? ' is-accepted' : ''}`}>
+                {item.accepted ? <Check size={13} /> : <TrendingUp size={13} />}
+                {item.accepted ? 'Accepted' : 'Ready to review'}
+              </span>
             </div>
 
-            <div style={{ display: 'flex', gap: '10px' }}>
+            <div className="improve-comparison">
+              <section className="improve-text-panel original-panel">
+                <h3>Original Text</h3>
+                <p>{item.original || 'No original text was provided for this suggestion.'}</p>
+              </section>
+              <section className="improve-text-panel suggested-panel">
+                <h3>Suggested Text</h3>
+                <p>{item.suggested}</p>
+              </section>
+            </div>
+
+            <div className="improve-details">
+              <section className="improve-reason">
+                <h3>Why this works</h3>
+                <p>{item.reason || 'A clearer, more role-relevant rewrite of the original resume content.'}</p>
+              </section>
+              {item.keywords.length > 0 && (
+                <section className="improve-keywords">
+                  <h3>Keywords Added</h3>
+                  <div className="improve-keyword-list">
+                    {item.keywords.map((keyword, index) => (
+                      <span className="improve-keyword" key={`${item.id}-keyword-${index}`}>{keyword}</span>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+
+            <div className="improve-actions">
               <button
                 type="button"
-                onClick={() => toggleAccept(item.id)}
-                className={item.accepted ? 'ai-btn-primary' : 'ai-btn-secondary'}
+                onClick={() => acceptSuggestion(item.id)}
+                disabled={item.accepted}
+                aria-pressed={item.accepted}
+                className="ai-btn-primary improve-accept-button"
               >
                 <Check size={15} /> {item.accepted ? 'Accepted' : 'Accept Suggestion'}
               </button>
-
               <button
                 type="button"
                 onClick={() => handleCopy(item.id, item.suggested)}
@@ -242,15 +314,17 @@ export default function Improve() {
                 <Copy size={14} /> {copiedId === item.id ? 'Copied!' : 'Copy Text'}
               </button>
             </div>
-          </div>
+          </article>
         ))}
-        {!items.length && !error && !loadingAi && (
-          <div className="ai-card" style={{ padding: '20px', color: '#b0bdcf', fontSize: '14px' }}>
-            No resume suggestions are available yet. Generate AI fixes to create suggestions from your resume.
+
+        {!loadingAi && filteredItems.length === 0 && (
+          <div className="improve-empty">
+            {items.length === 0 && !error
+              ? 'No resume suggestions are available yet. Generate AI fixes to create suggestions from your resume.'
+              : 'No suggestions match this filter.'}
           </div>
         )}
       </div>
-
-    </div>
+    </section>
   );
 }

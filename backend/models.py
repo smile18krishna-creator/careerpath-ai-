@@ -7,6 +7,7 @@ from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
 from database import Base
+from job_parser import get_job_experience_requirement
 
 
 # Many-to-many: users and skills
@@ -74,6 +75,15 @@ class Job(Base):
     description = Column(Text)
     source_url = Column(String(500))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    @property
+    def experience_requirement(self):
+        return get_job_experience_requirement(
+            self.description,
+            self.source_url,
+            self.title,
+            self.company,
+        )
 
     required_skills = relationship(
         "Skill",

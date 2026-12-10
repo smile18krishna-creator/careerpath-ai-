@@ -3,6 +3,7 @@ import os
 import re
 from dotenv import load_dotenv
 from supabase import create_client
+from job_parser import append_experience_requirement, format_experience_row
 
 load_dotenv(encoding="utf-8-sig")
 
@@ -37,9 +38,9 @@ existing_skills = fetch_all("skills", "id, name")
 skill_cache = {row["name"].strip().lower(): row["id"] for row in existing_skills}
 
 existing_job_ids = {}
-for row in fetch_all("jobs", "id, title, company"):
+for row in fetch_all("jobs", "id, title, company, description"):
     job_key = (row["title"].strip().lower(), row["company"].strip().lower())
-    existing_job_ids.setdefault(job_key, row["id"])
+    existing_job_ids.setdefault(job_key, row)
 
 def clean_skills(raw_skills: str) -> list[str]:
     if not raw_skills:
@@ -68,21 +69,7 @@ def clean_job_type(raw_exp: str, raw_type: str) -> str | None:
 
 
 def format_experience(row: dict) -> str:
-    raw_exp = (row.get("experience") or row.get("Experience") or "").strip()
-    if raw_exp:
-        return raw_exp
-
-    min_exp = (row.get("min_experience_years") or "").strip()
-    max_exp = (row.get("max_experience_years") or "").strip()
-    valid_min = min_exp.isdigit()
-    valid_max = max_exp.isdigit()
-    if valid_min and valid_max:
-        return f"{min_exp}-{max_exp} years"
-    if valid_min:
-        return f"{min_exp}+ years"
-    if valid_max:
-        return f"Up to {max_exp} years"
-    return ""
+    return format_experience_row(row)
 
 
 def format_location(row: dict) -> str:
@@ -136,10 +123,13 @@ with open(CSV_PATH, mode="r", encoding="utf-8-sig", errors="replace") as f:
         elif job_key in existing_job_ids:
             skipped_count += 1
             duplicate_count += 1
+            existing = existing_job_ids[job_key]
             job = {
                 "key": job_key,
-                "id": existing_job_ids[job_key],
+                "id": existing["id"],
                 "payload": None,
+                "description": existing.get("description") or "",
+                "original_description": existing.get("description") or "",
                 "skills": {},
             }
             source_jobs[job_key] = job
@@ -152,13 +142,22 @@ with open(CSV_PATH, mode="r", encoding="utf-8-sig", errors="replace") as f:
                     "company": company,
                     "location": location[:150] or None,
                     "job_type": clean_job_type(raw_exp, raw_type or title),
-                    "description": description[:4000] or None,
+                    "description": append_experience_requirement(
+                        description[:3800],
+                        raw_exp,
+                    ),
                     "source_url": source_url[:500] or None,
                 },
+                "description": append_experience_requirement(description[:3800], raw_exp) or "",
                 "skills": {},
             }
             source_jobs[job_key] = job
             new_jobs.append(job)
+
+        if raw_exp:
+            job["description"] = append_experience_requirement(job.get("description"), raw_exp) or ""
+            if job["payload"] is not None:
+                job["payload"]["description"] = job["description"][:4000] or None
 
         for skill in clean_skills(raw_skills):
             job["skills"].setdefault(skill.lower(), skill)
@@ -208,6 +207,16 @@ for start in range(0, len(new_jobs), batch_size):
 
     inserted_count += len(job_batch)
     print(f"Uploaded {inserted_count} jobs...")
+
+for job in source_jobs.values():
+    if (
+        job["payload"] is None
+        and job.get("description")
+        and job["description"] != job["original_description"]
+    ):
+        supabase.table("jobs").update(
+            {"description": job["description"][:4000]}
+        ).eq("id", job["id"]).execute()
 
 existing_links = {
     (row["job_id"], row["skill_id"])
