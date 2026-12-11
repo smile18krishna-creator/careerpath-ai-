@@ -16,6 +16,7 @@ from database import Base, get_db
 from models import Job, Resume, Skill, User
 from routers.ai_resume import router as ai_resume_router
 from routers.job_matching import router as job_matching_router
+from routers.jobs import router as jobs_router
 from routers.resumes import router as resumes_router
 from routers.user_skills import router as user_skills_router
 from routers.users import router as users_router
@@ -43,6 +44,7 @@ def client_and_users(monkeypatch):
 
     app = FastAPI()
     app.include_router(user_skills_router)
+    app.include_router(jobs_router)
     app.include_router(job_matching_router)
     app.include_router(resumes_router)
     app.include_router(ai_resume_router)
@@ -103,6 +105,69 @@ def test_private_route_allows_the_authenticated_owner(client_and_users):
 
     assert response.status_code == 200
     assert response.json() == []
+
+
+def test_job_api_persists_and_returns_experience_fields(client_and_users):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+
+    created = client.post(
+        "/api/jobs/",
+        json={
+            "title": "Cloud Infrastructure Engineer",
+            "company": "Example Co",
+            "experience_min_years": 5,
+            "experience_max_years": 8,
+            "experience_level": "Senior Level",
+        },
+    )
+
+    assert created.status_code == 200
+    assert created.json()["experience_min_years"] == 5
+    assert created.json()["experience_max_years"] == 8
+    assert created.json()["experience_level"] == "Senior Level"
+
+    listed = client.get("/api/jobs/")
+    assert listed.status_code == 200
+    assert listed.json()[0]["experience_min_years"] == 5
+    assert listed.json()[0]["experience_max_years"] == 8
+    assert listed.json()[0]["experience_level"] == "Senior Level"
+
+
+def test_job_api_defaults_missing_experience_to_unknown(client_and_users):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+
+    created = client.post(
+        "/api/jobs/",
+        json={"title": "General Software Engineer", "company": "Example Co"},
+    )
+
+    assert created.status_code == 200
+    assert created.json()["experience_min_years"] is None
+    assert created.json()["experience_max_years"] is None
+    assert created.json()["experience_level"] == "Unknown"
+
+
+def test_job_api_returns_nullable_experience_level(client_and_users):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+
+    created = client.post(
+        "/api/jobs/",
+        json={
+            "title": "Unclassified Software Engineer",
+            "company": "Example Co",
+            "experience_level": None,
+        },
+    )
+
+    assert created.status_code == 200
+    assert created.json()["experience_level"] is None
+
+    listed = client.get("/api/jobs/")
+    assert listed.status_code == 200
+    assert listed.json()[0]["experience_level"] is None
 
 
 def test_authenticated_skill_routes_use_the_session_user(client_and_users):

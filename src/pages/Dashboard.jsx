@@ -1,3 +1,4 @@
+
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -27,9 +28,14 @@ import {
   loadUserCachedData,
 } from '../services/api';
 
+import { normalizeAtsAssessment } from '../utils/resumeAnalysisData';
+
+const DASHBOARD_CACHE_KEY = 'dashboard:ats-v1';
+
 const EMPTY_DASHBOARD = {
   candidateName: '',
   resumeStatus: 'Not Uploaded',
+  atsScore: null,
   skillsCount: 0,
   priorityGaps: [],
   missingCount: 0,
@@ -209,19 +215,30 @@ export default function Dashboard({ user }) {
     getUserCachedData(user?.id || getCurrentUserId(), 'dashboard'));
   const [data, setData] = useState(() => normalizeDashboardData(initialDashboard?.data));
   const [loading, setLoading] = useState(() => !initialDashboard);
-  const [error, setError] = useState(() => initialDashboard?.error || '');
+  const [error, setError] = useState(
+    () => initialDashboard?.error || ''
+  );
 
   useEffect(() => {
     let active = true;
+
     const loadDashboard = async () => {
       const userId = user?.id || getCurrentUserId();
+
       if (!userId) {
-        setData({ ...EMPTY_DASHBOARD, candidateName: user?.name || 'Candidate' });
+        setData({
+          ...EMPTY_DASHBOARD,
+          candidateName: user?.name || 'Candidate',
+        });
         setLoading(false);
         return;
       }
 
-      const cachedDashboard = getUserCachedData(userId, 'dashboard');
+      const cachedDashboard = getUserCachedData(
+        userId,
+        DASHBOARD_CACHE_KEY
+      );
+
       if (cachedDashboard) {
         setData(normalizeDashboardData(cachedDashboard.data));
         setError(cachedDashboard.error || '');
@@ -231,17 +248,23 @@ export default function Dashboard({ user }) {
 
       setLoading(true);
       setError('');
+
       try {
-        const result = await loadUserCachedData(userId, 'dashboard', async () => {
-          const [latestResume, jobList, appList] = await Promise.all([
-            loadLatestResumeMetadata(userId),
-            loadCachedJobs(userId),
-            loadCachedApplications(userId),
-          ]);
+        const result = await loadUserCachedData(
+          userId,
+          DASHBOARD_CACHE_KEY,
+          async () => {
+            const [latestResume, jobList, appList] =
+              await Promise.all([
+                loadLatestResumeMetadata(userId),
+                loadCachedJobs(userId),
+                loadCachedApplications(userId),
+              ]);
 
           let resumeStatus = 'Not Uploaded';
           let extractedSkills = [];
           let resumeAnalysis = {};
+          let atsScore = null;
           if (latestResume) {
             resumeStatus = ['analyzed', 'ai_analyzed'].includes(latestResume.status)
               ? 'Analyzed'
@@ -249,6 +272,10 @@ export default function Dashboard({ user }) {
             try {
               const latestAnalysis = await loadLatestResumeAnalysis(userId);
               const parsed = latestAnalysis.analysis || {};
+              atsScore = normalizeAtsAssessment(
+                parsed,
+                parsed.ai_analysis || null,
+              ).atsScore;
               resumeAnalysis = parsed;
               extractedSkills = normalizeList(
                 parsed.skills || parsed.ai_analysis?.structured_resume?.skills,
@@ -327,6 +354,7 @@ export default function Dashboard({ user }) {
             data: {
               candidateName: user?.name || 'Candidate',
               resumeStatus,
+              atsScore,
               skillsCount,
               priorityGaps,
               missingCount,
@@ -344,20 +372,31 @@ export default function Dashboard({ user }) {
           setError(result.error);
         }
       } catch (err) {
-        console.error('Failed to load live dashboard data:', err);
+        console.error(
+          'Failed to load live dashboard data:',
+          err
+        );
+
         if (active) {
-          setError(err.response?.data?.detail || 'Could not load live dashboard data.');
+          setError(
+            err.response?.data?.detail ||
+            'Could not load live dashboard data.'
+          );
+
           setData({
             ...EMPTY_DASHBOARD,
             candidateName: user?.name || 'Candidate',
           });
         }
       } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+        }
       }
     };
 
     void loadDashboard();
+
     return () => {
       active = false;
     };
@@ -397,15 +436,32 @@ export default function Dashboard({ user }) {
     }
   };
 
+  const atsScore = data.atsScore;
+
   const stats = [
     {
       title: 'Resume Status',
       value: data.resumeStatus,
-      sub: data.skillsCount > 0 ? `${data.skillsCount} skills extracted` : 'Upload resume to extract',
+      sub:
+        data.skillsCount > 0
+          ? `${data.skillsCount} skills extracted`
+          : 'Upload resume to extract',
       color: '#67e8f9',
       icon: FileCheck2,
-      to: data.resumeStatus === 'Not Uploaded' ? '/resume' : '/analysis',
+      to:
+        data.resumeStatus === 'Not Uploaded'
+          ? '/resume'
+          : '/analysis',
     },
+    {
+      title: 'Resume ATS Score',
+      value: atsScore === null ? '—' : `${Math.round(atsScore)}%`,
+      sub: atsScore === null ? 'Analyze a resume to calculate' : 'Resume analysis score',
+      color: '#67e8b7',
+      icon: Sparkles,
+      to: '/analysis',
+    },
+
     {
       title: 'Job Matches',
       value: `${data.jobs.length} Roles`,
@@ -420,16 +476,21 @@ export default function Dashboard({ user }) {
       icon: Briefcase,
       to: '/jobs',
     },
+
     {
       title: 'Skill Gaps',
       value: `${data.missingCount} Missing`,
-      sub: data.priorityGaps.length > 0
-        ? data.priorityGaps.join(', ')
-        : data.skillGapLoaded ? 'No gaps detected' : 'No skill gap data yet',
+      sub:
+        data.priorityGaps.length > 0
+          ? data.priorityGaps.join(', ')
+          : data.skillGapLoaded
+            ? 'No gaps detected'
+            : 'No skill gap data yet',
       color: '#f9a8d4',
       icon: Target,
       to: '/learning',
     },
+
     {
       title: 'Applications',
       value: `${data.applicationsCount} Tracked`,
@@ -442,10 +503,20 @@ export default function Dashboard({ user }) {
 
   return (
     <div style={{ maxWidth: '1080px' }}>
+
+      {/* Dashboard Welcome */}
       <div style={{ marginBottom: '26px' }}>
-        <h1 style={{ fontSize: '26px', fontWeight: '700', color: '#f8fafc', marginBottom: '6px' }}>
+        <h1
+          style={{
+            fontSize: '26px',
+            fontWeight: '700',
+            color: '#f8fafc',
+            marginBottom: '6px',
+          }}
+        >
           Welcome back, {user?.name || data.candidateName}
         </h1>
+
         <p style={{ color: '#b0bdcf', fontSize: '14px' }}>
           {loading
             ? 'Syncing live telemetry from Supabase...'
@@ -453,27 +524,91 @@ export default function Dashboard({ user }) {
         </p>
       </div>
 
+      {/* Error Message */}
       {error && (
-        <div style={{ marginBottom: '18px', padding: '12px 14px', background: 'rgba(239, 68, 68, 0.14)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '10px', color: '#fca5a5', fontSize: '13px' }}>
+        <div
+          style={{
+            marginBottom: '18px',
+            padding: '12px 14px',
+            background: 'rgba(239, 68, 68, 0.14)',
+            border: '1px solid rgba(239, 68, 68, 0.35)',
+            borderRadius: '10px',
+            color: '#fca5a5',
+            fontSize: '13px',
+          }}
+        >
           {error}
         </div>
       )}
 
-      {/* Top 4 KPI Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '24px' }}>
-        {stats.map(({ title, value, sub, color, icon: Icon, to }) => (
-          <Link key={title} to={to} className="ai-card" style={{ textDecoration: 'none', padding: '20px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: '13px', fontWeight: '600', color: '#b0bdcf' }}>{title}</span>
-              <Icon size={18} color={color} />
-            </div>
-            <div style={{ fontSize: '24px', fontWeight: '700', color }}>{value}</div>
-            <div style={{ fontSize: '12px', color: '#cbd5e1', display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <span>{sub}</span>
-              <ArrowRight size={13} color={color} />
-            </div>
-          </Link>
-        ))}
+      {/* Dashboard KPI Cards */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+          gap: '16px',
+          marginBottom: '24px',
+        }}
+      >
+        {stats.map(
+          ({ title, value, sub, color, icon: Icon, to }) => (
+            <Link
+              key={title}
+              to={to}
+              className="ai-card"
+              style={{
+                textDecoration: 'none',
+                padding: '20px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: '13px',
+                    fontWeight: '600',
+                    color: '#b0bdcf',
+                  }}
+                >
+                  {title}
+                </span>
+
+                <Icon size={18} color={color} />
+              </div>
+
+              <div
+                style={{
+                  fontSize: '24px',
+                  fontWeight: '700',
+                  color,
+                }}
+              >
+                {value}
+              </div>
+
+              <div
+                style={{
+                  fontSize: '12px',
+                  color: '#cbd5e1',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                }}
+              >
+                <span>{sub}</span>
+                <ArrowRight size={13} color={color} />
+              </div>
+            </Link>
+          )
+        )}
       </div>
 
       <section className="dashboard-job-section" aria-label="Job match details">

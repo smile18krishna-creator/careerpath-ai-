@@ -1,6 +1,15 @@
 
 from pydantic import BaseModel, Field, ConfigDict, field_validator
-from typing import Optional
+from typing import Literal, Optional
+
+
+ExperienceLevel = Literal[
+    "Entry Level",
+    "Mid-Level",
+    "Senior Level",
+    "Lead/Principal",
+    "Unknown",
+]
 
 
 # Data received during registration
@@ -44,6 +53,9 @@ class JobCreate(BaseModel):
     description: Optional[str] = None
     source_url: Optional[str] = None
     experience_requirement: Optional[str] = None
+    experience_min_years: Optional[float] = None
+    experience_max_years: Optional[float] = None
+    experience_level: Optional[ExperienceLevel] = "Unknown"
 
 
 # Information returned by the API
@@ -57,6 +69,9 @@ class JobResponse(BaseModel):
     description: Optional[str] = None
     source_url: Optional[str] = None
     experience_requirement: Optional[str] = None
+    experience_min_years: Optional[float] = None
+    experience_max_years: Optional[float] = None
+    experience_level: Optional[ExperienceLevel] = None
 
     model_config = ConfigDict(from_attributes=True)
 class JobSkillCreate(BaseModel):

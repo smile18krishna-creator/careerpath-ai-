@@ -1307,6 +1307,47 @@
               }
             ],
             "title": "Source Url"
+          },
+          "experience_min_years": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experience Min Years"
+          },
+          "experience_max_years": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experience Max Years"
+          },
+          "experience_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "Entry Level",
+                  "Mid-Level",
+                  "Senior Level",
+                  "Lead/Principal",
+                  "Unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experience Level",
+            "default": "Unknown"
           }
         },
         "type": "object",
@@ -1373,6 +1414,46 @@
               }
             ],
             "title": "Source Url"
+          },
+          "experience_min_years": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experience Min Years"
+          },
+          "experience_max_years": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experience Max Years"
+          },
+          "experience_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "Entry Level",
+                  "Mid-Level",
+                  "Senior Level",
+                  "Lead/Principal",
+                  "Unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experience Level"
           }
         },
         "type": "object",

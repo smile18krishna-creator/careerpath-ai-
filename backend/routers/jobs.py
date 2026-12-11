@@ -30,7 +30,10 @@ def create_job(
             job_data.description,
             job_data.experience_requirement,
         ),
-        source_url=job_data.source_url
+        source_url=job_data.source_url,
+        experience_min_years=job_data.experience_min_years,
+        experience_max_years=job_data.experience_max_years,
+        experience_level=job_data.experience_level,
     )
 
     db.add(new_job)

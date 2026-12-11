@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "test:unit": "node --test src/utils/resumeAnalysisData.test.js src/utils/userDataCache.test.js",
+    "test:unit": "node --test src/utils/resumeAnalysisData.test.js src/utils/userDataCache.test.js src/utils/jobFilters.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

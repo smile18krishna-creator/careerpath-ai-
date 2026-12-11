@@ -1,6 +1,6 @@
 
 from sqlalchemy import (
-    Column, Integer, String, Text, DateTime,
+    Column, Float, Integer, String, Text, DateTime,
     ForeignKey, Table, JSON, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
@@ -74,6 +74,12 @@ class Job(Base):
     job_type = Column(String(50))
     description = Column(Text)
     source_url = Column(String(500))
+    experience_min_years = Column(Float)
+    experience_max_years = Column(Float)
+    experience_level = Column(
+        String(32),
+        nullable=True,
+    )
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     @property

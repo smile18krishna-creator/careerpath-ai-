@@ -74,7 +74,7 @@ export default function Login({ onLogin, authError = '' }) {
           size: 'large',
           shape: 'pill',
           width: 320,
-          text: 'continue_with',
+          text: 'signin_with',
         });
         googleBtnRef.current.dataset.gsiRendered = 'true';
       }

@@ -95,13 +95,8 @@ sequenceDiagram
 Requirements: Node.js 22+ and Python 3.12+.
 
 1. Copy `.env.example` to `.env`. Set the Google OAuth client ID. For direct local Supabase uploads, also set the frontend Supabase URL and publishable key.
-<<<<<<< HEAD
-2. Copy `backend/.env.example` to `backend/.env`. Add the Google client ID and Gemini API key. To use Supabase locally, also set the database URL, project URL, service-role key, and bucket name; otherwise the API uses local SQLite and local file storage.
-3. Install frontend packages from the repository root and Start Vite from the repository root in another terminal:
-=======
 2. Copy `backend/.env.example` to `backend/.env`. Set the Supabase PostgreSQL `DATABASE_URL`, Google client ID, Gemini API key, project URL, service-role key, and bucket name. The API requires PostgreSQL and will fail to start if `DATABASE_URL` is missing or invalid; it does not fall back to SQLite.
 3. Install frontend packages from the repository root:
->>>>>>> main
 
    ```sh
    npm ci

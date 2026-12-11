@@ -1,6 +1,7 @@
 import os
 from dotenv import load_dotenv
 from supabase import create_client
+from job_experience import classify_job_experience
 
 load_dotenv(encoding="utf-8-sig")
 
@@ -58,7 +59,8 @@ def get_or_create_skill(skill_name: str) -> int:
 inserted_jobs = 0
 for item in jobs_data:
     skill_list = item.pop("skills")
-    job_res = supabase.table("jobs").insert(item).execute()
+    experience = classify_job_experience(item)
+    job_res = supabase.table("jobs").insert({**item, **experience}).execute()
     job_id = job_res.data[0]["id"]
     inserted_jobs += 1
 

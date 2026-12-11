@@ -1,28 +1,239 @@
-import { useState, useEffect } from 'react';
-import { Briefcase, MapPin, ExternalLink, BookmarkPlus, CheckCircle2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  BookmarkPlus,
+  Briefcase,
+  Building2,
+  CalendarDays,
+  CheckCircle2,
+  ChevronDown,
+  Clock3,
+  ExternalLink,
+  MapPin,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import {
   careerApi,
   getCurrentUserId,
   getUserCachedData,
+  invalidateUserDataCache,
   loadCachedApplications,
   loadCachedJobMatches,
   loadCachedJobs,
   loadUserCachedData,
 } from '../services/api';
+import {
+  EXPERIENCE_OPTIONS,
+  filterAndSortJobs,
+  getUniqueJobRoles,
+} from '../utils/jobFilters';
+import './Jobs.css';
+
+const EMPTY_FILTERS = {
+  roles: [],
+  experience: [],
+  minMatchScore: '',
+};
+
+const asText = (value) => (typeof value === 'string' ? value.trim() : '');
+
+function levelForMinimum(minimum) {
+  if (minimum < 2) return 'Entry Level';
+  if (minimum < 5) return 'Mid-Level';
+  if (minimum < 8) return 'Senior Level';
+  return 'Lead/Principal';
+}
+
+function formatExperienceRange(minimum, maximum) {
+  if (maximum === Infinity) return `${minimum}+ years`;
+  if (minimum === null) return 'Unknown';
+  return `${minimum}-${maximum} years`;
+}
+
+function getExperience(job) {
+  const rawMinValue = job.experience_min_years ?? job.min_experience_years;
+  const rawMaxValue = job.experience_max_years ?? job.max_experience_years;
+  const rawMin = Number(rawMinValue);
+  const rawMax = Number(rawMaxValue);
+  const hasMin = rawMinValue !== null
+    && rawMinValue !== undefined
+    && rawMinValue !== ''
+    && Number.isFinite(rawMin);
+  const hasMax = rawMaxValue !== null
+    && rawMaxValue !== undefined
+    && rawMaxValue !== ''
+    && Number.isFinite(rawMax);
+  const storedLevel = asText(job.experience_level);
+  const recognizedLevel = EXPERIENCE_OPTIONS.some((option) => option.level === storedLevel);
+
+  if (recognizedLevel) {
+    if (storedLevel === 'Unknown') {
+      return {
+        label: 'Unknown',
+        min: hasMin ? rawMin : null,
+        max: hasMax ? rawMax : null,
+        level: storedLevel,
+      };
+    }
+
+    const option = EXPERIENCE_OPTIONS.find((item) => item.level === storedLevel);
+    const min = hasMin ? rawMin : option.min;
+    const max = hasMax ? rawMax : option.max;
+    return {
+      label: formatExperienceRange(min, max),
+      min,
+      max,
+      level: storedLevel,
+    };
+  }
+
+  if (hasMin) {
+    const max = hasMax ? rawMax : Infinity;
+    return {
+      label: formatExperienceRange(rawMin, max),
+      min: rawMin,
+      max,
+      level: levelForMinimum(rawMin),
+    };
+  }
+
+  if (hasMax) {
+    return { label: 'Unknown', min: null, max: rawMax, level: 'Unknown' };
+  }
+
+  const directExperience = asText(job.experience || job.experience_level);
+  const description = asText(job.description);
+  const text = `${directExperience}\n${description}`;
+  const minimum = text.match(/minimum\s+experience\s*:?\s*(\d+(?:\.\d+)?)/i);
+  const maximum = text.match(/maximum\s+experience\s*:?\s*(\d+(?:\.\d+)?)/i);
+
+  if (minimum || maximum) {
+    const min = minimum ? Number(minimum[1]) : null;
+    const max = maximum ? Number(maximum[1]) : null;
+    return {
+      label: min !== null
+        ? formatExperienceRange(min, max ?? Infinity)
+        : 'Unknown',
+      min,
+      max: max ?? (min === null ? null : Infinity),
+      level: min === null ? 'Unknown' : levelForMinimum(min),
+    };
+  }
+
+  const range = text.match(/\b(\d+(?:\.\d+)?)\s*(?:-|to)\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\b/i);
+  if (range) {
+    const min = Number(range[1]);
+    const max = Number(range[2]);
+    return {
+      label: formatExperienceRange(min, max),
+      min,
+      max,
+      level: levelForMinimum(min),
+    };
+  }
+
+  const openRange = text.match(/\b(\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)\b/i);
+  if (openRange) {
+    const min = Number(openRange[1]);
+    return { label: formatExperienceRange(min, Infinity), min, max: Infinity, level: levelForMinimum(min) };
+  }
+
+  const single = text.match(/\b(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\b/i);
+  if (single) {
+    const years = Number(single[1]);
+    return { label: `${years} years`, min: years, max: years, level: levelForMinimum(years) };
+  }
+
+  return directExperience
+    ? { label: directExperience, min: null, max: null, level: 'Unknown' }
+    : { label: 'Unknown', min: null, max: null, level: 'Unknown' };
+}
+
+function skillNames(values) {
+  if (!Array.isArray(values)) return [];
+  return values
+    .map((value) => (typeof value === 'string' ? value : asText(value?.name)))
+    .filter(Boolean);
+}
+
+function formatPostedDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return asText(value);
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date);
+}
+
+function enrichJobs(jobList, matches, batchMatchError) {
+  const matchesByJobId = new Map(matches.map((match) => [match.job_id, match]));
+
+  return jobList.map((job) => {
+    const match = matchesByJobId.get(job.id);
+    const matchedSkills = skillNames(match?.matching_skills);
+    const missingSkills = skillNames(match?.missing_skills);
+    const matchScore = Number.isFinite(match?.match_percentage)
+      ? match.match_percentage
+      : null;
+    const atsScore = Number.isFinite(match?.ats_score) ? match.ats_score : null;
+    const postedDate = job.posted_at || job.posted_date || job.created_at || '';
+    const experience = getExperience(job);
+
+    return {
+      ...job,
+      discoveryVersion: 3,
+      employmentType: asText(job.employment_type || job.job_type),
+      experienceLabel: experience?.label || '',
+      experienceMin: experience?.min ?? null,
+      experienceMax: experience?.max ?? null,
+      experienceLevel: experience?.level || 'Unknown',
+      postedDate: formatPostedDate(postedDate),
+      applyUrl: asText(job.source_url || job.apply_url),
+      matchScore,
+      atsScore,
+      skillScore: Number.isFinite(match?.required_skills_match_score)
+        ? match.required_skills_match_score
+        : matchScore,
+      roleScore: Number.isFinite(match?.semantic_role_fit_score)
+        ? match.semantic_role_fit_score
+        : null,
+      experienceScore: Number.isFinite(match?.experience_project_relevance_score)
+        ? match.experience_project_relevance_score
+        : null,
+      scoreBasis: asText(match?.score_basis),
+      matchedSkills,
+      missingSkills,
+      searchSkills: skillNames(job.required_skills)
+        .concat(skillNames(job.skills), matchedSkills, missingSkills),
+      matchError: matchScore === null
+        ? batchMatchError || 'Match score unavailable.'
+        : '',
+    };
+  });
+}
+
+function toggleSelection(values, value) {
+  return values.includes(value)
+    ? values.filter((item) => item !== value)
+    : [...values, value];
+}
 
 export default function Jobs() {
-  const [initialJobs] = useState(() =>
-    getUserCachedData(getCurrentUserId(), 'jobsPage'));
+  const [initialJobs] = useState(() => getUserCachedData(getCurrentUserId(), 'jobsPage'));
   const [jobs, setJobs] = useState(() => initialJobs || []);
   const [loading, setLoading] = useState(() => !initialJobs);
   const [error, setError] = useState('');
-  const [roleFilter, setRoleFilter] = useState('');
-  const [locationFilter, setLocationFilter] = useState('');
-  const [modeFilter, setModeFilter] = useState('All');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [roleSearch, setRoleSearch] = useState('');
+  const [draftFilters, setDraftFilters] = useState(EMPTY_FILTERS);
+  const [appliedFilters, setAppliedFilters] = useState(EMPTY_FILTERS);
+  const [sortByMatch, setSortByMatch] = useState(true);
   const [savedIds, setSavedIds] = useState([]);
+  const [expandedJobIds, setExpandedJobIds] = useState([]);
 
   useEffect(() => {
     let active = true;
+
     const fetchJobsAndMatches = async () => {
       setError('');
       const userId = getCurrentUserId();
@@ -32,8 +243,14 @@ export default function Jobs() {
         return;
       }
 
-      const cachedJobs = getUserCachedData(userId, 'jobsPage');
-      if (cachedJobs) {
+      let cachedJobs = getUserCachedData(userId, 'jobsPage');
+      if (Array.isArray(cachedJobs) && cachedJobs.some((job) => job?.discoveryVersion !== 3)) {
+        invalidateUserDataCache(userId, ['jobs', 'jobsPage']);
+        cachedJobs = null;
+        setJobs([]);
+      }
+
+      if (Array.isArray(cachedJobs)) {
         setJobs(cachedJobs);
         setLoading(false);
         loadCachedApplications(userId)
@@ -57,62 +274,11 @@ export default function Jobs() {
             let batchMatchError = '';
             try {
               matches = await loadCachedJobMatches(userId);
-            } catch (err) {
-              batchMatchError = err.response?.data?.detail || 'Match scores are unavailable.';
+            } catch (matchRequestError) {
+              batchMatchError = matchRequestError.response?.data?.detail || 'Match scores are unavailable.';
             }
-            const matchesByJobId = new Map(matches.map((match) => [match.job_id, match]));
 
-            const enriched = jobList.map((job) => {
-              const match = matchesByJobId.get(job.id);
-              const matched = match?.matching_skills || [];
-              const missing = match?.missing_skills || [];
-              const totalReq = matched.length + missing.length;
-              const matchScore = totalReq > 0 && Number.isFinite(match?.match_percentage)
-                ? Math.round(match.match_percentage)
-                : null;
-              const atsScore = Number.isFinite(match?.ats_score) ? Math.round(match.ats_score) : null;
-
-              return {
-                id: job.id,
-                title: job.title,
-                company: job.company,
-                location: job.location || 'Not specified',
-                experienceRequirement: job.experience_requirement || 'Not specified',
-                workMode: job.job_type || 'Not specified',
-                source: job.source || 'CareerPath',
-                date: job.created_at ? job.created_at.slice(0, 10) : 'Date unavailable',
-                applyUrl: job.source_url || '',
-                matchScore,
-                atsScore,
-                scoreBasis: match?.score_basis || '',
-                skillScore: Object.prototype.hasOwnProperty.call(match || {}, 'required_skills_match_score')
-                  ? (Number.isFinite(match?.required_skills_match_score)
-                    ? match.required_skills_match_score : null)
-                  : matchScore,
-                roleScore: Number.isFinite(match?.semantic_role_fit_score)
-                  ? match.semantic_role_fit_score : null,
-                experienceScore: Number.isFinite(match?.experience_project_relevance_score)
-                  ? match.experience_project_relevance_score : null,
-                matchedSkills: matched,
-                missingSkills: missing,
-                matchError: matchScore === null
-                  ? batchMatchError || 'Match score unavailable.'
-                  : '',
-                reasons: [
-                  ...(totalReq > 0 ? [`Matches ${matched.length} of ${totalReq} required skills`] : []),
-                  ...(job.description ? [job.description.slice(0, 90) + (job.description.length > 90 ? '...' : '')] : []),
-                ],
-              };
-            });
-
-            enriched.sort((a, b) => {
-              const aHasAtsScore = Number.isFinite(a.atsScore);
-              const bHasAtsScore = Number.isFinite(b.atsScore);
-              if (aHasAtsScore && bHasAtsScore) return b.atsScore - a.atsScore;
-              if (aHasAtsScore !== bHasAtsScore) return aHasAtsScore ? -1 : 1;
-              return (b.matchScore ?? -1) - (a.matchScore ?? -1);
-            });
-            return enriched;
+            return enrichJobs(jobList, matches, batchMatchError);
           }),
           loadCachedApplications(userId),
         ]);
@@ -121,9 +287,9 @@ export default function Jobs() {
           setJobs(enrichedJobs);
           setSavedIds(applications.map((application) => application.job_id));
         }
-      } catch (err) {
+      } catch (requestError) {
         if (active) {
-          setError(err.response?.data?.detail || 'Failed to load jobs from backend.');
+          setError(requestError.response?.data?.detail || 'Failed to load jobs from backend.');
           setJobs([]);
         }
       } finally {
@@ -137,180 +303,314 @@ export default function Jobs() {
     };
   }, []);
 
-  const filteredJobs = jobs.filter((job) => {
-    const matchesRole = job.title.toLowerCase().includes(roleFilter.toLowerCase());
-    const matchesLoc = job.location.toLowerCase().includes(locationFilter.toLowerCase());
-    const matchesMode = modeFilter === 'All' || job.workMode.toLowerCase() === modeFilter.toLowerCase();
-    return matchesRole && matchesLoc && matchesMode;
-  });
+  const visibleJobs = useMemo(
+    () => filterAndSortJobs(jobs, appliedFilters, searchQuery, sortByMatch),
+    [jobs, appliedFilters, searchQuery, sortByMatch],
+  );
+  const roleOptions = useMemo(() => getUniqueJobRoles(jobs), [jobs]);
+  const visibleRoles = roleOptions.filter(({ role }) => role.toLowerCase().includes(roleSearch.toLowerCase()));
+
+  const handleClearAll = () => {
+    setSearchQuery('');
+    setRoleSearch('');
+    setDraftFilters(EMPTY_FILTERS);
+    setAppliedFilters(EMPTY_FILTERS);
+  };
 
   const handleSaveJob = async (job) => {
     if (savedIds.includes(job.id)) return;
     try {
       await careerApi.saveApplication(getCurrentUserId(), job.id, '');
-      setSavedIds([...savedIds, job.id]);
-    } catch (err) {
-      setError(err.response?.data?.detail || 'Could not save job application.');
+      setSavedIds((currentIds) => [...currentIds, job.id]);
+    } catch (requestError) {
+      setError(requestError.response?.data?.detail || 'Could not save job application.');
     }
   };
 
   return (
-    <div style={{ maxWidth: '960px' }}>
-      <h1 style={{ fontSize: '24px', fontWeight: '700', color: '#f8fafc', marginBottom: '6px' }}>
-        Job Discovery & Match Scores
-      </h1>
-      <p style={{ color: '#b0bdcf', marginBottom: '20px', fontSize: '14px' }}>
-        {loading
-          ? 'Fetching jobs and calculating skill match scores...'
-          : 'Listings use weighted ATS scores when multiple evidence dimensions are available; otherwise, the skill match is shown separately.'}
-      </p>
-
-      {error && (
-        <div style={{ marginBottom: '16px', padding: '12px 14px', background: 'rgba(239, 68, 68, 0.14)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '10px', color: '#fca5a5', fontSize: '13px' }}>
-          {error}
+    <main className="jobs-page">
+      <header className="jobs-heading">
+        <div>
+          <p className="jobs-eyebrow"><Sparkles size={15} /> CareerPath AI</p>
+          <h1>Discover your next opportunity</h1>
+          <p className="jobs-subtitle">
+            {loading
+              ? 'Loading jobs and your skill matches...'
+              : 'Explore roles ranked with your real skills and resume-derived profile.'}
+          </p>
         </div>
-      )}
+      </header>
 
-      {/* Filters */}
-      <div
-        className="ai-card"
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-          gap: '12px',
-          padding: '16px',
-          marginBottom: '20px',
-        }}
-      >
-        <input
-          type="text"
-          placeholder="Filter by role (e.g. Frontend)"
-          value={roleFilter}
-          onChange={(e) => setRoleFilter(e.target.value)}
-          className="ai-input"
-        />
-        <input
-          type="text"
-          placeholder="Filter by location (e.g. Chennai)"
-          value={locationFilter}
-          onChange={(e) => setLocationFilter(e.target.value)}
-          className="ai-input"
-        />
-        <select
-          value={modeFilter}
-          onChange={(e) => setModeFilter(e.target.value)}
-          className="ai-input"
-        >
-          <option value="All">All Work Modes</option>
-          <option value="On-site">On-site</option>
-          <option value="Hybrid">Hybrid</option>
-          <option value="Remote">Remote</option>
-          <option value="Full-time">Full-time</option>
-        </select>
-      </div>
+      {error && <div className="jobs-error" role="alert">{error}</div>}
 
-      {/* Job Cards */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-        {filteredJobs.map((job) => {
-          const isSaved = savedIds.includes(job.id);
-          const atsScore = Number.isFinite(job.atsScore) ? job.atsScore : null;
-          return (
-            <div key={job.id} className="ai-card" style={{ padding: '22px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', marginBottom: '14px' }}>
-                <div>
-                  <h2 style={{ fontSize: '18px', fontWeight: '700', color: '#f8fafc', margin: '0 0 6px' }}>{job.title}</h2>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', fontSize: '13px', color: '#b0bdcf' }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#cbd5e1' }}>
-                      <Briefcase size={14} color="#a5b4fc" /> {job.company}
-                    </span>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                      <MapPin size={14} color="#67e8f9" /> {job.location} ({job.workMode})
-                    </span>
-                    <span>Experience required: {job.experienceRequirement || 'Not specified'}</span>
-                    <span>Source: {job.source} · {job.date}</span>
-                  </div>
-                </div>
+      <section className="jobs-filter-panel" aria-label="Job filters">
+        <div className="jobs-search-row">
+          <label className="jobs-search">
+            <Search size={18} aria-hidden="true" />
+            <span className="sr-only">Search jobs, skills, companies, or keywords</span>
+            <input
+              type="search"
+              placeholder="Search jobs, skills, companies, or keywords..."
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+            />
+          </label>
+          <div className="jobs-filter-actions">
+            <button type="button" className="jobs-clear-button" onClick={handleClearAll}>
+              Clear All
+            </button>
+            <button
+              type="button"
+              className="ai-btn-primary jobs-apply-button"
+              onClick={() => setAppliedFilters({ ...draftFilters })}
+            >
+              <SlidersHorizontal size={16} /> Apply Filters
+            </button>
+          </div>
+        </div>
 
-                <div
-                  style={{
-                    background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.25), rgba(34, 211, 238, 0.2))',
-                    border: '1px solid rgba(34, 211, 238, 0.45)',
-                    color: '#67e8f9',
-                    padding: '6px 14px',
-                    borderRadius: '999px',
-                    fontWeight: '700',
-                    fontSize: '14px',
-                    boxShadow: '0 0 14px rgba(34, 211, 238, 0.2)',
-                  }}
-                >
-                  {atsScore === null
-                    ? `Skill Match: ${job.matchScore === null ? 'Unavailable' : `${job.matchScore}%`}`
-                    : `ATS Fit: ${atsScore}%`}
+        <div className="jobs-filter-grid">
+          <div className="jobs-filter-field jobs-role-field">
+            <details className="jobs-dropdown">
+              <summary>
+                <span>Target roles</span>
+                <span className="jobs-dropdown-count">
+                  {draftFilters.roles.length
+                    ? `${draftFilters.roles.length} selected`
+                    : roleOptions.length
+                      ? `${roleOptions.length} available`
+                      : 'Any role'}
+                </span>
+                <ChevronDown size={16} />
+              </summary>
+              <div className="jobs-dropdown-panel">
+                <label className="jobs-dropdown-search">
+                  <Search size={15} />
+                  <span className="sr-only">Search target roles</span>
+                  <input
+                    type="search"
+                    placeholder="Search roles..."
+                    value={roleSearch}
+                    onChange={(event) => setRoleSearch(event.target.value)}
+                  />
+                </label>
+                <div className="jobs-checkbox-list">
+                  {visibleRoles.map(({ role, jobCount }) => (
+                    <label className="jobs-checkbox-option jobs-role-option" key={role}>
+                      <input
+                        type="checkbox"
+                        checked={draftFilters.roles.includes(role)}
+                        onChange={() => setDraftFilters((filters) => ({
+                          ...filters,
+                          roles: toggleSelection(filters.roles, role),
+                        }))}
+                      />
+                      <span>{role}</span>
+                      <span className="jobs-role-count">{jobCount} {jobCount === 1 ? 'job' : 'jobs'}</span>
+                    </label>
+                  ))}
+                  {!visibleRoles.length && <span className="jobs-dropdown-empty">No roles found.</span>}
                 </div>
               </div>
-
-              {/* Match Breakdown & Reasons */}
-              <div style={{ background: 'rgba(9, 13, 22, 0.65)', border: '1px solid rgba(148, 163, 184, 0.14)', borderRadius: '12px', padding: '14px', marginBottom: '16px', fontSize: '13px' }}>
-                {atsScore !== null && (
-                  <div style={{ marginBottom: '8px', color: '#b0bdcf' }}>
-                    Skill match {Number.isFinite(job.skillScore) ? job.skillScore : '—'}% · Role keywords {Number.isFinite(job.roleScore) ? job.roleScore : '—'}% · Experience/projects {Number.isFinite(job.experienceScore) ? job.experienceScore : '—'}%
-                    <div style={{ marginTop: '4px' }}>{job.scoreBasis}</div>
-                  </div>
-                )}
-                <div style={{ marginBottom: '6px', color: '#cbd5e1' }}>
-                  <strong style={{ color: '#6ee7b7' }}>Matched Skills:</strong>{' '}
-                  {job.matchScore === null ? 'Unavailable' : job.matchedSkills.length > 0 ? job.matchedSkills.join(', ') : 'None'}
-                </div>
-                <div style={{ marginBottom: '8px', color: '#cbd5e1' }}>
-                  <strong style={{ color: '#fca5a5' }}>Missing Skills:</strong>{' '}
-                  {job.matchScore === null ? 'Unavailable' : job.missingSkills.length > 0 ? job.missingSkills.join(', ') : 'None'}
-                </div>
-                {job.matchError && <div style={{ color: '#fca5a5', marginBottom: '8px' }}>{job.matchError}</div>}
-                <div style={{ color: '#b0bdcf' }}>
-                  {job.reasons.length > 0 && (
-                    <>
-                      <strong style={{ color: '#e2e8f0' }}>Why it matches:</strong>
-                      <ul style={{ margin: '4px 0 0', paddingLeft: '18px' }}>
-                        {job.reasons.map((r, idx) => (
-                          <li key={idx} style={{ marginBottom: '3px' }}>{r}</li>
-                        ))}
-                      </ul>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                {job.applyUrl && (
-                  <a
-                    href={job.applyUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="ai-btn-primary"
-                    style={{ textDecoration: 'none' }}
+            </details>
+            {!!draftFilters.roles.length && (
+              <div className="jobs-selected-tags" aria-label="Selected target roles">
+                {draftFilters.roles.map((role) => (
+                  <button
+                    type="button"
+                    className="jobs-filter-tag"
+                    key={role}
+                    onClick={() => setDraftFilters((filters) => ({
+                      ...filters,
+                      roles: filters.roles.filter((item) => item !== role),
+                    }))}
                   >
-                    Official Application Link <ExternalLink size={14} />
-                  </a>
+                    {role}<X size={13} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="jobs-filter-field">
+            <details className="jobs-dropdown">
+              <summary>
+                <span>Experience level</span>
+                <span className="jobs-dropdown-count">
+                  {draftFilters.experience.length ? `${draftFilters.experience.length} selected` : 'Any level'}
+                </span>
+                <ChevronDown size={16} />
+              </summary>
+              <div className="jobs-dropdown-panel">
+                <div className="jobs-checkbox-list">
+                  {EXPERIENCE_OPTIONS.map((option) => (
+                    <label className="jobs-checkbox-option" key={option.id}>
+                      <input
+                        type="checkbox"
+                        checked={draftFilters.experience.includes(option.id)}
+                        onChange={() => setDraftFilters((filters) => ({
+                          ...filters,
+                          experience: toggleSelection(filters.experience, option.id),
+                        }))}
+                      />
+                      <span>{option.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </details>
+            {!!draftFilters.experience.length && (
+              <div className="jobs-selected-tags" aria-label="Selected experience levels">
+                {EXPERIENCE_OPTIONS.filter((option) => draftFilters.experience.includes(option.id)).map((option) => (
+                  <button
+                    type="button"
+                    className="jobs-filter-tag"
+                    key={option.id}
+                    onClick={() => setDraftFilters((filters) => ({
+                      ...filters,
+                      experience: filters.experience.filter((item) => item !== option.id),
+                    }))}
+                  >
+                    {option.label}<X size={13} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <label className="jobs-filter-select">
+            <span>Minimum match score</span>
+            <select
+              value={draftFilters.minMatchScore}
+              onChange={(event) => setDraftFilters((filters) => ({
+                ...filters,
+                minMatchScore: event.target.value,
+              }))}
+            >
+              <option value="">Any score</option>
+              <option value="50">Above 50%</option>
+              <option value="75">Above 75%</option>
+              <option value="90">Above 90%</option>
+            </select>
+          </label>
+
+        </div>
+      </section>
+
+      <section className="jobs-results" aria-label="Job matches">
+        <div className="jobs-results-heading">
+          <div>
+            <h2>Job matches</h2>
+            <p>{loading ? 'Loading listings...' : `${visibleJobs.length} matching ${visibleJobs.length === 1 ? 'job' : 'jobs'}`}</p>
+          </div>
+          <label className="jobs-sort-toggle">
+            <input
+              type="checkbox"
+              checked={sortByMatch}
+              onChange={(event) => setSortByMatch(event.target.checked)}
+            />
+            <span>Highest AI match first</span>
+          </label>
+        </div>
+
+        <div className="jobs-card-grid">
+          {visibleJobs.map((job) => {
+            const isSaved = savedIds.includes(job.id);
+            const isExpanded = expandedJobIds.includes(job.id);
+            const matchDataAvailable = job.matchScore !== null;
+            const atsScoreAvailable = job.atsScore !== null;
+
+            return (
+              <article className="jobs-card" key={job.id}>
+                <div className="jobs-card-top">
+                  <div className="jobs-card-title-wrap">
+                    <h3>{job.title || 'Untitled role'}</h3>
+                    <p className="jobs-company"><Building2 size={15} /> {job.company || 'Company not specified'}</p>
+                  </div>
+                  <div className={`jobs-match-badge${matchDataAvailable || atsScoreAvailable ? '' : ' jobs-match-badge--unavailable'}`}>
+                    {atsScoreAvailable
+                      ? `${Math.round(job.atsScore)}% ATS fit`
+                      : matchDataAvailable ? `${Math.round(job.matchScore)}% skill match` : 'Match unavailable'}
+                  </div>
+                </div>
+
+                <div className="jobs-meta">
+                  {job.location && <span><MapPin size={15} />{job.location}</span>}
+                  {job.employmentType && <span><Briefcase size={15} />{job.employmentType}</span>}
+                  {job.experienceLabel && <span><Clock3 size={15} />{job.experienceLabel}</span>}
+                  {job.postedDate && <span><CalendarDays size={15} />Posted {job.postedDate}</span>}
+                </div>
+
+                <div className="jobs-skills">
+                  {atsScoreAvailable && (
+                    <p className="jobs-score-breakdown">
+                      Skills {job.skillScore ?? '—'}% · Role fit {job.roleScore ?? '—'}% · Experience/projects {job.experienceScore ?? '—'}%
+                      {job.scoreBasis && <span> {job.scoreBasis}</span>}
+                    </p>
+                  )}
+                  <div>
+                    <h4>Matched skills</h4>
+                    {matchDataAvailable && job.matchedSkills.length
+                      ? <div className="jobs-skill-tags">{job.matchedSkills.map((skill) => <span className="jobs-skill-tag jobs-skill-tag--matched" key={skill}>{skill}</span>)}</div>
+                      : <p>{matchDataAvailable ? 'No matched skills reported.' : 'Unavailable without a match result.'}</p>}
+                  </div>
+                  <div>
+                    <h4>Skills to build</h4>
+                    {matchDataAvailable && job.missingSkills.length
+                      ? <div className="jobs-skill-tags">{job.missingSkills.map((skill) => <span className="jobs-skill-tag jobs-skill-tag--missing" key={skill}>{skill}</span>)}</div>
+                      : <p>{matchDataAvailable ? 'No missing skills reported.' : 'Unavailable without a match result.'}</p>}
+                  </div>
+                </div>
+
+                {job.matchError && <p className="jobs-match-error">{job.matchError}</p>}
+
+                {isExpanded && (
+                  <div className="jobs-description">
+                    <h4>Job details</h4>
+                    {job.description
+                      ? <p>{job.description}</p>
+                      : <p>No additional description is available for this listing.</p>}
+                  </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => handleSaveJob(job)}
-                  className="ai-btn-secondary"
-                  style={isSaved ? { borderColor: '#6ee7b7', color: '#6ee7b7', background: 'rgba(16, 185, 129, 0.12)' } : undefined}
-                >
-                  {isSaved ? <><CheckCircle2 size={15} /> Saved to Tracker</> : <><BookmarkPlus size={15} /> Save Job</>}
-                </button>
-              </div>
-            </div>
-          );
-        })}
-        {!loading && filteredJobs.length === 0 && (
-          <div className="ai-card" style={{ padding: '20px', color: '#b0bdcf', fontSize: '14px' }}>
-            {jobs.length === 0 ? 'No job listings are available yet.' : 'No jobs match the selected filters.'}
+                <div className="jobs-card-actions">
+                  <button
+                    type="button"
+                    className="jobs-outline-button"
+                    onClick={() => setExpandedJobIds((current) => toggleSelection(current, job.id))}
+                  >
+                    {isExpanded ? 'Hide Details' : 'View Details'}
+                  </button>
+                  {job.applyUrl && (
+                    <a className="ai-btn-primary jobs-external-apply" href={job.applyUrl} target="_blank" rel="noreferrer">
+                      Apply on company site <ExternalLink size={14} />
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleSaveJob(job)}
+                    className={`jobs-outline-button${isSaved ? ' jobs-saved-button' : ''}`}
+                    disabled={isSaved}
+                  >
+                    {isSaved
+                      ? <><CheckCircle2 size={15} /> Saved to tracker</>
+                      : <><BookmarkPlus size={15} /> Save job</>}
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+
+        {!loading && visibleJobs.length === 0 && (
+          <div className="jobs-empty-state">
+            <Search size={25} />
+            <h3>{jobs.length ? 'No jobs match your selected filters. Try changing your filters.' : 'No job listings available'}</h3>
+            <p>{jobs.length ? 'Try adjusting your search or clearing one or more filters.' : 'Job listings will appear here when they are available.'}</p>
+            {jobs.length > 0 && <button type="button" className="jobs-clear-button" onClick={handleClearAll}>Clear all filters</button>}
           </div>
         )}
-      </div>
-    </div>
+      </section>
+    </main>
   );
 }

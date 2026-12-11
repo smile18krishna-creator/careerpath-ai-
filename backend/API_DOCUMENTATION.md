@@ -112,12 +112,28 @@ Example:
   - `location`
   - `job_type`
 
+Job responses include `experience_min_years`, `experience_max_years`, and
+`experience_level`. The level is one of `Entry Level`, `Mid-Level`,
+`Senior Level`, `Lead/Principal`, or `Unknown`; it may be null for records
+without a stored classification.
+
 Example:
 `/api/jobs/?search=Python&location=Chennai`
 
 ### Create Job
 - Method: POST
 - Endpoint: `/api/jobs/`
+- Optional experience fields:
+  - `experience_min_years`
+  - `experience_max_years`
+  - `experience_level` (defaults to `Unknown`)
+
+For an existing database, run
+`.\venv\Scripts\python.exe migrations\apply_job_experience.py` from
+`backend\` before starting the updated API. The script creates a `pg_dump`
+backup before applying `backend/migrations/20261210_add_job_experience.sql`;
+it aborts if the backup fails or an existing column has an incompatible type.
+`Base.metadata.create_all()` does not add columns to an existing `jobs` table.
 
 ### Add Job Skill
 - Method: POST

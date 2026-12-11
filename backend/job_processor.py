@@ -3,6 +3,7 @@ import csv
 from pathlib import Path
 
 from database import SessionLocal
+from job_experience import classify_job_experience
 from models import Job, Skill
 from job_parser import (
     append_experience_requirement,
@@ -30,6 +31,7 @@ def process_jobs():
     imported = 0
     skipped = 0
     skills_added = 0
+    experience_updated = 0
 
     try:
         with open(CSV_FILE, "r", encoding="utf-8-sig", newline="") as file:
@@ -44,6 +46,8 @@ def process_jobs():
                 if not title or not company:
                     skipped += 1
                     continue
+
+                experience = classify_job_experience(row)
 
                 city = clean_value(row.get("city"))
                 state = clean_value(row.get("state"))
@@ -75,6 +79,10 @@ def process_jobs():
                             existing_job.description,
                             experience_requirement,
                         )
+                    existing_job.experience_min_years = experience["experience_min_years"]
+                    existing_job.experience_max_years = experience["experience_max_years"]
+                    existing_job.experience_level = experience["experience_level"]
+                    experience_updated += 1
                     skipped += 1
                     continue
 
@@ -95,7 +103,10 @@ def process_jobs():
                     company=company,
                     location=location or None,
                     description=description,
-                    source_url=link or None
+                    source_url=link or None,
+                    experience_min_years=experience["experience_min_years"],
+                    experience_max_years=experience["experience_max_years"],
+                    experience_level=experience["experience_level"],
                 )
 
                 # Add job to database
@@ -136,6 +147,7 @@ def process_jobs():
 
         print("JOB IMPORT COMPLETED")
         print("Jobs imported:", imported)
+        print("Existing jobs updated with experience:", experience_updated)
         print("Jobs skipped:", skipped)
         print("New skills added:", skills_added)
 

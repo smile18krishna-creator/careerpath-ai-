@@ -4,6 +4,7 @@ import re
 from dotenv import load_dotenv
 from supabase import create_client
 from job_parser import append_experience_requirement, format_experience_row
+from job_experience import classify_job_experience
 
 load_dotenv(encoding="utf-8-sig")
 
@@ -105,6 +106,7 @@ with open(CSV_PATH, mode="r", encoding="utf-8-sig", errors="replace") as f:
         company = (row.get("company") or row.get("company_name") or row.get("Company") or "").strip()[:150]
         location = format_location(row)
         raw_exp = format_experience(row)
+        experience = classify_job_experience(row)
         raw_type = (row.get("job_type") or row.get("type") or "").strip()
         description = (row.get("description") or row.get("job_description") or "").strip()
         source_url = (row.get("source_url") or row.get("url") or row.get("job_url") or row.get("apply_link") or row.get("link") or "").strip()
@@ -130,6 +132,7 @@ with open(CSV_PATH, mode="r", encoding="utf-8-sig", errors="replace") as f:
                 "payload": None,
                 "description": existing.get("description") or "",
                 "original_description": existing.get("description") or "",
+                "experience": experience,
                 "skills": {},
             }
             source_jobs[job_key] = job
@@ -147,8 +150,10 @@ with open(CSV_PATH, mode="r", encoding="utf-8-sig", errors="replace") as f:
                         raw_exp,
                     ),
                     "source_url": source_url[:500] or None,
+                    **experience,
                 },
                 "description": append_experience_requirement(description[:3800], raw_exp) or "",
+                "experience": experience,
                 "skills": {},
             }
             source_jobs[job_key] = job
@@ -208,15 +213,22 @@ for start in range(0, len(new_jobs), batch_size):
     inserted_count += len(job_batch)
     print(f"Uploaded {inserted_count} jobs...")
 
+updated_experience_count = 0
 for job in source_jobs.values():
-    if (
-        job["payload"] is None
-        and job.get("description")
-        and job["description"] != job["original_description"]
-    ):
-        supabase.table("jobs").update(
-            {"description": job["description"][:4000]}
-        ).eq("id", job["id"]).execute()
+    if job["payload"] is None:
+        updates = job["experience"]
+        if (
+            job.get("description")
+            and job["description"] != job["original_description"]
+        ):
+            updates["description"] = job["description"][:4000]
+        (
+            supabase.table("jobs")
+            .update(updates)
+            .eq("id", job["id"])
+            .execute()
+        )
+        updated_experience_count += 1
 
 existing_links = {
     (row["job_id"], row["skill_id"])
@@ -237,6 +249,7 @@ for link_start in range(0, len(links), 500):
 
 print(
     f"Done! Processed: {processed_count} jobs | Uploaded: {inserted_count} jobs | "
+    f"Existing jobs updated with experience: {updated_experience_count} | "
     f"Skipped: {skipped_count} jobs (duplicates: {duplicate_count}, "
     f"incomplete: {incomplete_count}) | Job-skill links added/repaired: {link_count}"
 )
