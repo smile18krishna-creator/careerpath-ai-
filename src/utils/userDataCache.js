@@ -10,6 +10,8 @@ const resumeMetadataKey = (userId) => `careerpath_resume_metadata_${normalizeUse
 
 export const getUserCachedData = (userId, key) => getCached(key, userId);
 
+export const hasUserCachedData = (userId, key) => getCached(key, userId) !== undefined;
+
 export const setUserCachedData = (userId, key, value) => setCached(key, value, userId);
 
 export const loadUserCachedData = (userId, key, loader) =>

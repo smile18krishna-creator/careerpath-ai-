@@ -46,6 +46,7 @@ test('uses defaults for absent or malformed session data', () => {
     appliedFilters: INITIAL_JOB_FILTERS,
     showHighestFirst: true,
   });
+  assert.equal(INITIAL_JOB_FILTERS.score, 0);
   storage.setItem(JOB_DISCOVER_SESSION_KEY, '{bad json');
   assert.equal(readJobDiscoverState(storage).showHighestFirst, true);
 });

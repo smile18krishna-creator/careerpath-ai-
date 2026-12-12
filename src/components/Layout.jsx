@@ -4,7 +4,6 @@ import {
   FileUp,
   BarChart3,
   Briefcase,
-  UserCheck,
   Sparkles,
   Target,
   ClipboardList,
@@ -20,7 +19,6 @@ const navItems = [
   { to: '/improve', label: 'Fix My Resume', icon: Sparkles },
   { to: '/learning', label: 'Skill Gaps & Plan', icon: Target },
   { to: '/applications', label: 'Applications', icon: ClipboardList },
-  { to: '/profile', label: 'Profile & GitHub', icon: UserCheck },
 ];
 
 export default function Layout({ user, onLogout, children }) {

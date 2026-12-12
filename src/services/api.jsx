@@ -3,6 +3,7 @@ import {
   clearUserDataCache,
   getStoredResumeMetadata,
   getUserCachedData,
+  hasUserCachedData,
   invalidateUserDataCache,
   loadUserCachedData,
   setStoredResumeMetadata,
@@ -204,6 +205,7 @@ const invalidateResumeDependentData = (userId) =>
     'resumeFixes',
     'dashboard',
     'jobsPage',
+    'jobMatches',
     'skillGap:*',
     'learning:*',
   ]);
@@ -299,6 +301,7 @@ export {
   clearUserDataCache,
   getStoredResumeMetadata,
   getUserCachedData,
+  hasUserCachedData,
   invalidateUserDataCache,
   loadUserCachedData,
   setStoredResumeMetadata,

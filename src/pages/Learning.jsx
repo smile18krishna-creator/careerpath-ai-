@@ -77,6 +77,8 @@ export default function Learning() {
     && !(loadedLearning.jobId === selectedJobId && loadedLearning.loaded);
   const roleSearchValue = roleQuery;
   const suggestions = filterTargetJobs(jobs, roleSearchValue);
+  const selectedJob = jobs.find((job) => String(job.id) === selectedJobId) || null;
+  const selectedJobOption = selectedJob ? getTargetJobOptionContent(selectedJob) : null;
 
   useEffect(() => {
     const closeSuggestionsOutsidePicker = (event) => {
@@ -152,8 +154,10 @@ export default function Learning() {
 
   const chooseTargetJob = (job) => {
     const selection = selectTargetJob(job);
+    const selectedTitle = getTargetJobOptionContent(job).title;
     setError('');
-    persistTargetRoleState(roleQuery, selection.selectedJobId, userId);
+    setRoleQuery(selectedTitle);
+    persistTargetRoleState(selectedTitle, selection.selectedJobId, userId);
     hasManuallySelectedTargetJob.current = true;
     setSelectedJobId(selection.selectedJobId);
     setHasChosenTargetJob(true);
@@ -189,11 +193,18 @@ export default function Learning() {
         </div>
 
         {jobs.length > 0 && (
-          <div className="learning-target-role" ref={rolePickerRef}>
+          <div
+            className="learning-target-role"
+            ref={rolePickerRef}
+            style={{ position: 'relative', marginBottom: '12px' }}
+          >
             <label className="learning-role-label">
               Target Job Role {hasChosenTargetJob && completionPct !== null && `(${completionPct}% Ready)`}
             </label>
-            <div className={`learning-role-search${suggestionsOpen ? ' is-open' : ''}`}>
+            <div
+              className={`learning-role-search${suggestionsOpen ? ' is-open' : ''}`}
+              style={{ position: 'relative' }}
+            >
               <Search size={16} aria-hidden="true" />
               <input
                 type="search"
@@ -237,7 +248,26 @@ export default function Learning() {
                 onClick={() => setSuggestionsOpen((open) => !open)}
               ><ChevronDown size={16} /></button>
               {suggestionsOpen && (
-                <div id="learning-role-suggestions" className="learning-role-suggestions" role="listbox" aria-label="Target jobs">
+                <div
+                  id="learning-role-suggestions"
+                  className="learning-role-suggestions"
+                  role="listbox"
+                  aria-label="Target jobs"
+                  style={{
+                    position: 'absolute',
+                    top: '100%',
+                    left: 0,
+                    right: 0,
+                    marginTop: '8px',
+                    zIndex: 50,
+                    backgroundColor: '#0f172a',
+                    border: '1px solid rgba(148, 163, 184, 0.25)',
+                    borderRadius: '12px',
+                    maxHeight: '280px',
+                    overflowY: 'auto',
+                    boxShadow: '0 16px 36px rgba(2, 6, 23, 0.75)',
+                  }}
+                >
                   {suggestions.length > 0 ? suggestions.map((job, index) => {
                     const isSelected = String(job.id) === selectedJobId;
                     const option = getTargetJobOptionContent(job);
@@ -277,6 +307,32 @@ export default function Learning() {
       {jobs.length === 0 && !error && (
         <div className="ai-card" style={{ padding: '20px', marginBottom: '20px', color: '#b0bdcf', fontSize: '14px' }}>
           No target jobs are available yet. Skill gap analysis will appear when jobs are added.
+        </div>
+      )}
+
+      {selectedJobOption && (
+        <div
+          role="status"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '8px',
+            marginTop: '4px',
+            marginBottom: '16px',
+            padding: '8px 14px',
+            background: 'rgba(34, 211, 238, 0.1)',
+            border: '1px solid rgba(34, 211, 238, 0.35)',
+            borderRadius: '999px',
+            fontSize: '13px',
+            color: '#cbd5e1',
+          }}
+        >
+          <span style={{ color: '#67e8f9', fontWeight: '700' }}>Selected Target Role:</span>
+          <strong style={{ color: '#f8fafc' }}>{selectedJobOption.title}</strong>
+          {selectedJobOption.company && (
+            <span style={{ color: '#94a3b8' }}>— {selectedJobOption.company}</span>
+          )}
         </div>
       )}
 

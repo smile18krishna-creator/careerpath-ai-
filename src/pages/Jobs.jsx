@@ -34,6 +34,7 @@ import {
   loadCachedJobMatches,
   loadCachedJobs,
   loadUserCachedData,
+  setUserCachedData,
 } from '../services/api';
 
 const ROLE_OPTIONS = [
@@ -99,14 +100,87 @@ const highlightSearchMatch = (value, query) => {
   );
 };
 
+const buildEnrichedJobs = (jobList, matches = [], batchMatchError = '') => {
+  const matchesByJobId = new Map(matches.map((match) => [match.job_id, match]));
+
+  return jobList.map((job) => {
+    const match = matchesByJobId.get(job.id);
+    const matched = match?.matching_skills || [];
+    const missing = match?.missing_skills || [];
+    const totalReq = matched.length + missing.length;
+    const matchScore = totalReq > 0 && Number.isFinite(match?.match_percentage)
+      ? Math.round(match.match_percentage)
+      : null;
+    const atsScore = Number.isFinite(match?.ats_score) ? Math.round(match.ats_score) : null;
+
+    return {
+      id: job.id,
+      title: job.title,
+      company: job.company,
+      location: job.location || 'Not specified',
+      experienceRequirement: job.experience_requirement || 'Not specified',
+      workMode: inferWorkMode(job),
+      jobType: job.job_type || 'Not specified',
+      roleCategory: job.role_category || job.roleCategory || job.category || job.role || '',
+      jobSkills: [job.required_skills, job.skills]
+        .flatMap((skills) => Array.isArray(skills) ? skills : [])
+        .map((skill) => typeof skill === 'string' ? skill : skill?.name)
+        .filter(Boolean),
+      description: job.description || '',
+      source: job.source || 'CareerPath',
+      date: job.created_at ? job.created_at.slice(0, 10) : 'Date unavailable',
+      applyUrl: job.source_url || '',
+      matchScore,
+      atsScore,
+      scoreBasis: match?.score_basis || '',
+      skillScore: Object.prototype.hasOwnProperty.call(match || {}, 'required_skills_match_score')
+        ? (Number.isFinite(match?.required_skills_match_score)
+          ? match.required_skills_match_score : null)
+        : matchScore,
+      roleScore: Number.isFinite(match?.semantic_role_fit_score)
+        ? match.semantic_role_fit_score : null,
+      experienceScore: Number.isFinite(match?.experience_project_relevance_score)
+        ? match.experience_project_relevance_score : null,
+      matchedSkills: matched,
+      missingSkills: missing,
+      matchError: matchScore === null
+        ? batchMatchError || 'Match score unavailable.'
+        : '',
+      reasons: [
+        ...(totalReq > 0 ? [`Matches ${matched.length} of ${totalReq} required skills`] : []),
+        ...(job.description ? [job.description.slice(0, 90) + (job.description.length > 90 ? '...' : '')] : []),
+      ],
+    };
+  });
+};
+
+const getHydratedCachedJobs = (userId) => {
+  if (!userId) return undefined;
+  const cachedPage = getUserCachedData(userId, 'jobsPage');
+  if (Array.isArray(cachedPage)) return cachedPage;
+
+  const cachedJobs = getUserCachedData(userId, 'jobs');
+  const cachedMatches = getUserCachedData(userId, 'jobMatches');
+  if (Array.isArray(cachedJobs) && Array.isArray(cachedMatches)) {
+    const enriched = buildEnrichedJobs(cachedJobs, cachedMatches);
+    setUserCachedData(userId, 'jobsPage', enriched);
+    return enriched;
+  }
+  return undefined;
+};
+
 export default function Jobs() {
   const [initialDiscoverState] = useState(() => readJobDiscoverState());
-  const [initialJobs] = useState(() =>
-    getUserCachedData(getCurrentUserId(), 'jobsPage'));
+  const [initialUserId] = useState(() => getCurrentUserId());
+  const [initialJobs] = useState(() => getHydratedCachedJobs(initialUserId));
+  const [initialSavedIds] = useState(() => {
+    const cachedApps = initialUserId ? getUserCachedData(initialUserId, 'applications') : undefined;
+    return Array.isArray(cachedApps) ? cachedApps.map((application) => application.job_id) : [];
+  });
   const [jobs, setJobs] = useState(() => initialJobs || []);
-  const [loading, setLoading] = useState(() => !initialJobs);
+  const [loading, setLoading] = useState(() => Boolean(initialUserId) && !Array.isArray(initialJobs));
   const [error, setError] = useState('');
-  const [savedIds, setSavedIds] = useState([]);
+  const [savedIds, setSavedIds] = useState(() => initialSavedIds);
   const [filters, setFilters] = useState(initialDiscoverState.filters);
   const [appliedFilters, setAppliedFilters] = useState(initialDiscoverState.appliedFilters);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
@@ -156,7 +230,7 @@ export default function Jobs() {
         return;
       }
 
-      const cachedJobs = getUserCachedData(userId, 'jobsPage');
+      const cachedJobs = getHydratedCachedJobs(userId);
       if (cachedJobs) {
         setJobs(cachedJobs);
         setLoading(false);
@@ -184,59 +258,8 @@ export default function Jobs() {
             } catch (err) {
               batchMatchError = err.response?.data?.detail || 'Match scores are unavailable.';
             }
-            const matchesByJobId = new Map(matches.map((match) => [match.job_id, match]));
 
-            const enriched = jobList.map((job) => {
-              const match = matchesByJobId.get(job.id);
-              const matched = match?.matching_skills || [];
-              const missing = match?.missing_skills || [];
-              const totalReq = matched.length + missing.length;
-              const matchScore = totalReq > 0 && Number.isFinite(match?.match_percentage)
-                ? Math.round(match.match_percentage)
-                : null;
-              const atsScore = Number.isFinite(match?.ats_score) ? Math.round(match.ats_score) : null;
-
-              return {
-                id: job.id,
-                title: job.title,
-                company: job.company,
-                location: job.location || 'Not specified',
-                experienceRequirement: job.experience_requirement || 'Not specified',
-                workMode: inferWorkMode(job),
-                jobType: job.job_type || 'Not specified',
-                roleCategory: job.role_category || job.roleCategory || job.category || job.role || '',
-                jobSkills: [job.required_skills, job.skills]
-                  .flatMap((skills) => Array.isArray(skills) ? skills : [])
-                  .map((skill) => typeof skill === 'string' ? skill : skill?.name)
-                  .filter(Boolean),
-                description: job.description || '',
-                source: job.source || 'CareerPath',
-                date: job.created_at ? job.created_at.slice(0, 10) : 'Date unavailable',
-                applyUrl: job.source_url || '',
-                matchScore,
-                atsScore,
-                scoreBasis: match?.score_basis || '',
-                skillScore: Object.prototype.hasOwnProperty.call(match || {}, 'required_skills_match_score')
-                  ? (Number.isFinite(match?.required_skills_match_score)
-                    ? match.required_skills_match_score : null)
-                  : matchScore,
-                roleScore: Number.isFinite(match?.semantic_role_fit_score)
-                  ? match.semantic_role_fit_score : null,
-                experienceScore: Number.isFinite(match?.experience_project_relevance_score)
-                  ? match.experience_project_relevance_score : null,
-                matchedSkills: matched,
-                missingSkills: missing,
-                matchError: matchScore === null
-                  ? batchMatchError || 'Match score unavailable.'
-                  : '',
-                reasons: [
-                  ...(totalReq > 0 ? [`Matches ${matched.length} of ${totalReq} required skills`] : []),
-                  ...(job.description ? [job.description.slice(0, 90) + (job.description.length > 90 ? '...' : '')] : []),
-                ],
-              };
-            });
-
-            return enriched;
+            return buildEnrichedJobs(jobList, matches, batchMatchError);
           }),
           loadCachedApplications(userId),
         ]);
@@ -336,7 +359,7 @@ export default function Jobs() {
     setOpenDropdown('');
   };
   const clearFilters = () => {
-    const resetFilters = { ...EMPTY_JOB_FILTERS, roles: [], experience: '' };
+    const resetFilters = { ...EMPTY_JOB_FILTERS };
     setFilters(resetFilters);
     setAppliedFilters(resetFilters);
     setShowHighestFirst(true);

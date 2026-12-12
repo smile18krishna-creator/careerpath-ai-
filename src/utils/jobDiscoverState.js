@@ -9,7 +9,7 @@ export const EMPTY_JOB_FILTERS = {
   yearsActive: false,
 };
 
-export const INITIAL_JOB_FILTERS = { ...EMPTY_JOB_FILTERS, score: 75 };
+export const INITIAL_JOB_FILTERS = { ...EMPTY_JOB_FILTERS };
 
 const getSessionStorage = () => {
   try {

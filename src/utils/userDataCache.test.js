@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   clearUserDataCache,
   getUserCachedData,
+  hasUserCachedData,
   invalidateUserDataCache,
   loadUserCachedData,
 } from './userDataCache.js';
@@ -116,7 +117,9 @@ test('selective invalidation does not prevent unrelated in-flight data from cach
 
 test('logout clearing removes a user cache entry', async () => {
   await loadUserCachedData('user-1', 'jobs', async () => ['jobs']);
+  assert.equal(hasUserCachedData('user-1', 'jobs'), true);
   clearUserDataCache('user-1');
 
+  assert.equal(hasUserCachedData('user-1', 'jobs'), false);
   assert.equal(getUserCachedData('user-1', 'jobs'), undefined);
 });
