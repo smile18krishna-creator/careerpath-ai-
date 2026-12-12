@@ -26,6 +26,11 @@ import {
   loadLatestResumeMetadata,
   loadUserCachedData,
 } from '../services/api';
+import {
+  calculateExperienceScore,
+  calculateRoleScore,
+  calculateWeightedAtsScore,
+} from '../utils/atsScoring.js';
 
 const EMPTY_DASHBOARD = {
   candidateName: '',
@@ -65,7 +70,7 @@ const scoreFrom = (sources, keys) => {
   return null;
 };
 
-const getJobScores = (job, match) => {
+const getJobScores = (job, match, resumeData) => {
   const breakdown = match?.score_breakdown || match?.breakdown || {};
   const sources = [match, job, breakdown];
   const explicitSkillScoreSource = sources.find((source) => (
@@ -84,6 +89,7 @@ const getJobScores = (job, match) => {
     ]);
   const semanticScore = scoreFrom(sources, [
     'semantic_score',
+    'role_score',
     'semantic_fit',
     'semantic_role_fit',
     'semantic_role_fit_score',
@@ -108,29 +114,31 @@ const getJobScores = (job, match) => {
   const suppliedBasis = sources.find((source) => (
     typeof source?.score_basis === 'string' && source.score_basis.trim()
   ))?.score_basis;
-  const availableScores = [
-    [skillScore, 50],
-    [semanticScore, 30],
-    [experienceScore, 20],
-  ].filter(([score]) => score !== null);
-  const atsScore = suppliedAtsScore ?? (availableScores.length === 3
-    ? Math.round(
-        availableScores.reduce((total, [score, weight]) => total + score * weight, 0)
-        / availableScores.reduce((total, [, weight]) => total + weight, 0),
-      )
-    : null);
+  const fallbackSemanticScore = semanticScore === null
+    ? calculateRoleScore(job, resumeData)
+    : semanticScore;
+  const fallbackExperienceScore = experienceScore === null
+    ? calculateExperienceScore(job, resumeData)
+    : experienceScore;
+  const atsScore = suppliedAtsScore ?? calculateWeightedAtsScore(
+    skillScore,
+    fallbackSemanticScore,
+    fallbackExperienceScore,
+  );
+  const availableDimensionCount = [skillScore, fallbackSemanticScore, fallbackExperienceScore]
+    .filter((score) => score !== null).length;
 
   return {
     skillScore,
-    semanticScore,
-    experienceScore,
+    semanticScore: fallbackSemanticScore,
+    experienceScore: fallbackExperienceScore,
     atsScore,
     scoreBasis: suppliedBasis || (suppliedAtsScore !== null
       ? 'Weighted score from job match data'
-      : availableScores.length === 3
+      : atsScore !== null
         ? 'Weighted score from all three available evidence dimensions'
         : skillScore !== null
-          ? 'ATS score withheld until skills, role keywords, and experience/project evidence are all available'
+          ? `ATS score withheld until ${availableDimensionCount < 3 ? 'role and experience/project evidence are' : 'evidence are'} all available`
           : 'ATS score unavailable'),
   };
 };
@@ -147,7 +155,7 @@ const normalizeDashboardData = (value) => {
           partial_skills: job.partialSkills ?? job.partial_skills,
           matching_keywords: job.matchingKeywords ?? job.matching_keywords,
         };
-        const scores = getJobScores(job, matchData);
+        const scores = getJobScores(job, matchData, cached.resumeAnalysis);
         return {
           ...job,
           ...scores,
@@ -283,7 +291,7 @@ export default function Dashboard({ user }) {
             );
             const matchedJobs = jobList.map((job) => {
               const match = matchesByJobId.get(Number(job.id));
-              const scores = getJobScores(job, match);
+              const scores = getJobScores(job, match, resumeAnalysis);
               return {
                 id: job.id,
                 title: job.title || 'Untitled role',
@@ -335,6 +343,7 @@ export default function Dashboard({ user }) {
               jobs: rankedJobs,
               projects,
               appliedJobIds,
+              resumeAnalysis,
             },
             error: matchError,
           };
@@ -566,7 +575,15 @@ export default function Dashboard({ user }) {
                 <h3><Sparkles size={14} /> Evidence-based Insight</h3>
                 <p>
                   {topJob.aiInsight
-                    || `Skill-based insight: ${topJob.matchingSkills.length} required skills matched and ${topJob.missingSkills.length} missing. Detailed semantic and experience scoring is unavailable.`}
+                    || `Evidence-based insight: ${topJob.matchingSkills.length} required skills matched and ${topJob.missingSkills.length} missing. ${
+                      topJob.semanticScore === null
+                        ? 'Role alignment is unavailable.'
+                        : `Role alignment is ${Math.round(topJob.semanticScore)}%.`
+                    } ${
+                      topJob.experienceScore === null
+                        ? 'Project and experience fit is unavailable.'
+                        : `Project and experience fit is ${Math.round(topJob.experienceScore)}%.`
+                    }`}
                 </p>
                 <div className="dashboard-keywords">
                   <strong>Matching keywords</strong>

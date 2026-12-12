@@ -120,7 +120,7 @@ Never commit real environment files, API keys, database passwords, session-signi
 ## Supabase Setup
 
 1. Create a Supabase project. Use its PostgreSQL connection pooler URL for `DATABASE_URL`, with SSL enabled.
-2. Create a **private** Storage bucket named `resume-files` (or configure another name). Set the maximum object size to 10 MB and allow PDF and DOCX MIME types.
+2. Create a **private** Storage bucket named `resumes` (or configure the same name in both the backend and frontend). Set the maximum object size to 10 MB and allow PDF and DOCX MIME types.
 3. Configure the backend with `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET`, and `DATABASE_URL`.
 4. Configure the frontend with `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, and `VITE_SUPABASE_STORAGE_BUCKET`.
 

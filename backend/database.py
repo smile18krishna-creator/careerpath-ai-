@@ -51,6 +51,8 @@ IS_SERVERLESS = os.getenv("VERCEL") == "1" or os.getenv("ENVIRONMENT") == "produ
 engine = create_engine(
     DATABASE_URL,
     pool_pre_ping=True,
+    pool_recycle=300,
+    connect_args={"connect_timeout": 10},
     **({"poolclass": NullPool} if IS_SERVERLESS else {}),
 )
 

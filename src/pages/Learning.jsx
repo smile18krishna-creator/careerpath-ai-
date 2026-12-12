@@ -1,5 +1,18 @@
-import { useState, useEffect } from 'react';
-import { CheckCircle2, AlertCircle, BookOpen, ExternalLink } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { CheckCircle2, AlertCircle, BookOpen, ChevronDown, ExternalLink, Search, X } from 'lucide-react';
+import './Learning.css';
+import {
+  clearTargetRoleSearch,
+  filterTargetJobs,
+  getTargetJobOptionContent,
+  getTargetRoleState,
+  getTargetRoleKeyAction,
+  persistTargetRoleSearch,
+  persistTargetRoleState,
+  resolveTargetJobId,
+  selectTargetJob,
+  TARGET_ROLE_SEARCH_PLACEHOLDER,
+} from '../utils/targetRoleAutocomplete.js';
 import {
   getCurrentUserId,
   getUserCachedData,
@@ -35,8 +48,14 @@ export default function Learning() {
   const userId = getCurrentUserId();
   const [initialJobs] = useState(() => getUserCachedData(userId, 'jobs') || []);
   const [jobs, setJobs] = useState(initialJobs);
-  const [selectedJobId, setSelectedJobId] = useState(() =>
-    initialJobs.length ? String(initialJobs[0].id) : '');
+  const [initialTargetRoleState] = useState(() => getTargetRoleState(initialJobs, userId));
+  const [selectedJobId, setSelectedJobId] = useState(initialTargetRoleState.selectedJobId);
+  const [roleQuery, setRoleQuery] = useState(initialTargetRoleState.searchText);
+  const [hasChosenTargetJob, setHasChosenTargetJob] = useState(false);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(0);
+  const rolePickerRef = useRef(null);
+  const hasManuallySelectedTargetJob = useRef(false);
   const [initialLearning] = useState(() =>
     selectedJobId ? getUserCachedData(userId, learningCacheKey(selectedJobId)) : undefined);
   const [loadedLearning, setLoadedLearning] = useState(() => ({
@@ -56,6 +75,16 @@ export default function Learning() {
   const { presentSkills, missingSkills, completionPct, plan } = currentLearning || EMPTY_LEARNING;
   const loading = loadingRequest && !cachedLearning
     && !(loadedLearning.jobId === selectedJobId && loadedLearning.loaded);
+  const roleSearchValue = roleQuery;
+  const suggestions = filterTargetJobs(jobs, roleSearchValue);
+
+  useEffect(() => {
+    const closeSuggestionsOutsidePicker = (event) => {
+      if (!rolePickerRef.current?.contains(event.target)) setSuggestionsOpen(false);
+    };
+    document.addEventListener('pointerdown', closeSuggestionsOutsidePicker);
+    return () => document.removeEventListener('pointerdown', closeSuggestionsOutsidePicker);
+  }, []);
 
   // 1. Fetch available jobs for target role selection
   useEffect(() => {
@@ -65,7 +94,15 @@ export default function Learning() {
         const jobList = await loadCachedJobs(userId);
         if (!active) return;
         setJobs(jobList);
-        setSelectedJobId((current) => current || (jobList.length ? String(jobList[0].id) : ''));
+        if (!hasManuallySelectedTargetJob.current) {
+          setSelectedJobId(resolveTargetJobId(jobList, userId));
+        } else {
+          setSelectedJobId((current) => (
+            jobList.some((job) => String(job.id) === current)
+              ? current
+              : resolveTargetJobId(jobList, userId)
+          ));
+        }
       } catch (err) {
         if (active) setError(err.response?.data?.detail || 'Failed to load target jobs.');
       }
@@ -113,6 +150,30 @@ export default function Learning() {
     };
   }, [selectedJobId, userId]);
 
+  const chooseTargetJob = (job) => {
+    const selection = selectTargetJob(job);
+    setError('');
+    persistTargetRoleState(roleQuery, selection.selectedJobId, userId);
+    hasManuallySelectedTargetJob.current = true;
+    setSelectedJobId(selection.selectedJobId);
+    setHasChosenTargetJob(true);
+    setSuggestionsOpen(false);
+    setActiveSuggestionIndex(0);
+  };
+
+  const handleTargetRoleKeyDown = (event) => {
+    const action = getTargetRoleKeyAction(event.key, suggestions.length, activeSuggestionIndex);
+    if (!action) return;
+    event.preventDefault();
+    if (action.type === 'close') {
+      setSuggestionsOpen(false);
+    } else if (action.type === 'move') {
+      setActiveSuggestionIndex(action.index);
+    } else if (action.type === 'select') {
+      chooseTargetJob(suggestions[action.index]);
+    }
+  };
+
   return (
     <div style={{ maxWidth: '940px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '16px', marginBottom: '22px' }}>
@@ -128,24 +189,81 @@ export default function Learning() {
         </div>
 
         {jobs.length > 0 && (
-          <div style={{ minWidth: '250px' }}>
-            <label style={{ display: 'block', fontSize: '12px', color: '#b0bdcf', marginBottom: '6px' }}>
-              Target Job Role {completionPct !== null && `(${completionPct}% Ready)`}
+          <div className="learning-target-role" ref={rolePickerRef}>
+            <label className="learning-role-label">
+              Target Job Role {hasChosenTargetJob && completionPct !== null && `(${completionPct}% Ready)`}
             </label>
-            <select
-              value={selectedJobId}
-              onChange={(e) => {
-                setError('');
-                setSelectedJobId(e.target.value);
-              }}
-              className="ai-input"
-            >
-              {jobs.map((j) => (
-                <option key={j.id} value={j.id}>
-                  {j.title} — {j.company}
-                </option>
-              ))}
-            </select>
+            <div className={`learning-role-search${suggestionsOpen ? ' is-open' : ''}`}>
+              <Search size={16} aria-hidden="true" />
+              <input
+                type="search"
+                value={roleSearchValue}
+                placeholder={TARGET_ROLE_SEARCH_PLACEHOLDER}
+                aria-label="Search target job roles"
+                aria-autocomplete="list"
+                aria-controls="learning-role-suggestions"
+                aria-expanded={suggestionsOpen}
+                aria-activedescendant={suggestionsOpen && suggestions[activeSuggestionIndex]
+                  ? `learning-role-option-${suggestions[activeSuggestionIndex].id}` : undefined}
+                onChange={(event) => {
+                  const searchText = event.target.value;
+                  setRoleQuery(searchText);
+                  persistTargetRoleSearch(searchText, selectedJobId, userId);
+                  setSuggestionsOpen(true);
+                  setActiveSuggestionIndex(0);
+                }}
+                onFocus={() => setSuggestionsOpen(true)}
+                onKeyDown={handleTargetRoleKeyDown}
+              />
+              {roleSearchValue && (
+                <button
+                  type="button"
+                  className="learning-role-clear"
+                  aria-label="Clear target job search"
+                  onClick={() => {
+                    const searchText = clearTargetRoleSearch();
+                    setRoleQuery(searchText);
+                    persistTargetRoleSearch(searchText, selectedJobId, userId);
+                    setSuggestionsOpen(true);
+                    setActiveSuggestionIndex(0);
+                  }}
+                ><X size={14} /></button>
+              )}
+              <button
+                type="button"
+                className="learning-role-toggle"
+                aria-label={suggestionsOpen ? 'Close target job suggestions' : 'Open target job suggestions'}
+                aria-expanded={suggestionsOpen}
+                onClick={() => setSuggestionsOpen((open) => !open)}
+              ><ChevronDown size={16} /></button>
+              {suggestionsOpen && (
+                <div id="learning-role-suggestions" className="learning-role-suggestions" role="listbox" aria-label="Target jobs">
+                  {suggestions.length > 0 ? suggestions.map((job, index) => {
+                    const isSelected = String(job.id) === selectedJobId;
+                    const option = getTargetJobOptionContent(job);
+                    return (
+                      <button
+                        type="button"
+                        id={`learning-role-option-${job.id}`}
+                        key={job.id}
+                        className={`learning-role-option${index === activeSuggestionIndex ? ' is-active' : ''}${isSelected ? ' is-selected' : ''}`}
+                        role="option"
+                        aria-selected={isSelected}
+                        onMouseEnter={() => setActiveSuggestionIndex(index)}
+                        onClick={() => chooseTargetJob(job)}
+                      >
+                        <span className="learning-role-option-copy">
+                          <span className="learning-role-option-title">{option.title}</span>
+                          <span className="learning-role-option-company">{option.company}</span>
+                        </span>
+                      </button>
+                    );
+                  }) : (
+                    <div className="learning-role-empty">No matching target roles</div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

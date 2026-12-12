@@ -206,7 +206,8 @@ def remove_objects(keys: Iterable[str]) -> None:
     if settings:
         url, service_key, bucket = settings
         try:
-            response = httpx.post(
+            response = httpx.request(
+                "DELETE",
                 f"{url}/storage/v1/object/{quote(bucket, safe="")}",
                 headers={
                     "Authorization": f"Bearer {service_key}",

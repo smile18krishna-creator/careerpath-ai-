@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "test:unit": "node --test src/utils/resumeAnalysisData.test.js src/utils/userDataCache.test.js",
+    "test:unit": "node --test src/utils/resumeAnalysisData.test.js src/utils/apiCache.test.js src/utils/userDataCache.test.js src/utils/jobExperience.test.js src/utils/jobSearch.test.js src/utils/jobDiscoverState.test.js src/utils/targetRoleAutocomplete.test.js src/utils/atsScoring.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

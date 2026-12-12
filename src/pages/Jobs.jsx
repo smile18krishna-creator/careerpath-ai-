@@ -1,5 +1,31 @@
-import { useState, useEffect } from 'react';
-import { Briefcase, MapPin, ExternalLink, BookmarkPlus, CheckCircle2 } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import {
+  Briefcase,
+  BookmarkPlus,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ExternalLink,
+  Layers3,
+  MapPin,
+  Search,
+  Sparkles,
+  Target,
+  X,
+} from 'lucide-react';
+import './Jobs.css';
+import {
+  getExperienceLevelForYears,
+  jobMatchesExperienceFilters,
+  selectExperienceLevel as getNextExperienceLevel,
+} from '../utils/jobExperience.js';
+import { createJobSearchSuggestions, jobMatchesSearch } from '../utils/jobSearch.js';
+import {
+  EMPTY_JOB_FILTERS,
+  persistJobDiscoverState,
+  readJobDiscoverState,
+  selectTargetRole,
+} from '../utils/jobDiscoverState.js';
 import {
   careerApi,
   getCurrentUserId,
@@ -10,16 +36,114 @@ import {
   loadUserCachedData,
 } from '../services/api';
 
+const ROLE_OPTIONS = [
+  { label: 'Cyber Security Engineer', terms: ['cyber', 'security'] },
+  { label: 'Backend Developer', terms: ['backend', 'back-end', 'fastapi'] },
+  { label: 'AI / ML Engineer', terms: ['ai engineer', 'machine learning', 'ml engineer'] },
+  { label: 'Full Stack Engineer', terms: ['full stack', 'full-stack'] },
+  { label: 'Cloud Solutions Architect', terms: ['cloud', 'solutions architect'] },
+  { label: 'DevOps Engineer', terms: ['devops', 'dev ops'] },
+];
+
+const EXPERIENCE_OPTIONS = [
+  { id: 'entry', label: 'Entry Level (0 - 2 Years) - Match Resume (Cyber Security, M.Tech 2025)', summary: 'Entry Level (0-2 yrs)' },
+  { id: 'mid', label: 'Mid-Level (2 - 5 Years)', summary: 'Mid-Level (2-5 yrs)' },
+  { id: 'senior', label: 'Senior Level (5 - 8 Years)', summary: 'Senior Level (5-8 yrs)' },
+  { id: 'lead', label: 'Lead / Principal (8+ Years)', summary: 'Lead / Principal (8+ yrs)' },
+];
+
+const EXPERIENCE_LEVEL_YEARS = { entry: 2, mid: 5, senior: 8, lead: 12 };
+
+const SCORE_OPTIONS = [
+  { value: 0, label: 'Any match score', summary: 'Any', className: 'is-neutral' },
+  { value: 50, label: 'Above 50%', summary: 'Good Match', className: 'is-cyan' },
+  { value: 75, label: 'Above 75%', summary: 'High Match', className: 'is-emerald' },
+];
+
+const roleMatches = (title, role) => {
+  const normalizedTitle = title.toLowerCase();
+  return role.terms.some((term) => normalizedTitle.includes(term));
+};
+
+const inferWorkMode = (job) => {
+  const details = `${job.title || ''} ${job.location || ''} ${job.description || ''}`.toLowerCase();
+  const isRemote = /\bremote\b|work from home|\bwfh\b/.test(details);
+  const isHybrid = /\bhybrid\b/.test(details);
+  if (isRemote && isHybrid) return 'Remote / Hybrid';
+  if (isRemote) return 'Remote';
+  if (isHybrid) return 'Hybrid';
+  if (/on[- ]?site|in[- ]person|work from office/.test(details)) return 'On-site';
+  return 'Work mode not specified';
+};
+
+const formatPostedDate = (dateValue) => {
+  const postedDate = new Date(dateValue);
+  if (Number.isNaN(postedDate.getTime())) return dateValue || 'Date unavailable';
+  const daysAgo = Math.max(0, Math.floor((Date.now() - postedDate.getTime()) / 86400000));
+  if (daysAgo === 0) return 'Posted today';
+  if (daysAgo === 1) return 'Posted 1 day ago';
+  return `Posted ${daysAgo} days ago`;
+};
+
+const highlightSearchMatch = (value, query) => {
+  const normalizedQuery = query.trim();
+  const start = value.toLowerCase().indexOf(normalizedQuery.toLowerCase());
+  if (!normalizedQuery || start < 0) return value;
+  const end = start + normalizedQuery.length;
+  return (
+    <>
+      {value.slice(0, start)}
+      <mark>{value.slice(start, end)}</mark>
+      {value.slice(end)}
+    </>
+  );
+};
+
 export default function Jobs() {
+  const [initialDiscoverState] = useState(() => readJobDiscoverState());
   const [initialJobs] = useState(() =>
     getUserCachedData(getCurrentUserId(), 'jobsPage'));
   const [jobs, setJobs] = useState(() => initialJobs || []);
   const [loading, setLoading] = useState(() => !initialJobs);
   const [error, setError] = useState('');
-  const [roleFilter, setRoleFilter] = useState('');
-  const [locationFilter, setLocationFilter] = useState('');
-  const [modeFilter, setModeFilter] = useState('All');
   const [savedIds, setSavedIds] = useState([]);
+  const [filters, setFilters] = useState(initialDiscoverState.filters);
+  const [appliedFilters, setAppliedFilters] = useState(initialDiscoverState.appliedFilters);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(0);
+  const searchContainerRef = useRef(null);
+  const [openDropdown, setOpenDropdown] = useState('');
+  const [showHighestFirst, setShowHighestFirst] = useState(initialDiscoverState.showHighestFirst);
+  const [openDetails, setOpenDetails] = useState({});
+  const [candidateName] = useState(() => {
+    try {
+      const user = JSON.parse(localStorage.getItem('careerpath_user') || '{}');
+      return user.name || user.full_name || 'Candidate';
+    } catch {
+      return 'Candidate';
+    }
+  });
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setAppliedFilters((current) => current.search === filters.search
+        ? current
+        : { ...current, search: filters.search });
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [filters.search]);
+
+  useEffect(() => {
+    persistJobDiscoverState({ filters, appliedFilters, showHighestFirst });
+  }, [filters, appliedFilters, showHighestFirst]);
+
+  useEffect(() => {
+    const dismissSuggestionsOutsideSearch = (event) => {
+      if (!searchContainerRef.current?.contains(event.target)) setSuggestionsOpen(false);
+    };
+    document.addEventListener('pointerdown', dismissSuggestionsOutsideSearch);
+    return () => document.removeEventListener('pointerdown', dismissSuggestionsOutsideSearch);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -78,7 +202,14 @@ export default function Jobs() {
                 company: job.company,
                 location: job.location || 'Not specified',
                 experienceRequirement: job.experience_requirement || 'Not specified',
-                workMode: job.job_type || 'Not specified',
+                workMode: inferWorkMode(job),
+                jobType: job.job_type || 'Not specified',
+                roleCategory: job.role_category || job.roleCategory || job.category || job.role || '',
+                jobSkills: [job.required_skills, job.skills]
+                  .flatMap((skills) => Array.isArray(skills) ? skills : [])
+                  .map((skill) => typeof skill === 'string' ? skill : skill?.name)
+                  .filter(Boolean),
+                description: job.description || '',
                 source: job.source || 'CareerPath',
                 date: job.created_at ? job.created_at.slice(0, 10) : 'Date unavailable',
                 applyUrl: job.source_url || '',
@@ -105,13 +236,6 @@ export default function Jobs() {
               };
             });
 
-            enriched.sort((a, b) => {
-              const aHasAtsScore = Number.isFinite(a.atsScore);
-              const bHasAtsScore = Number.isFinite(b.atsScore);
-              if (aHasAtsScore && bHasAtsScore) return b.atsScore - a.atsScore;
-              if (aHasAtsScore !== bHasAtsScore) return aHasAtsScore ? -1 : 1;
-              return (b.matchScore ?? -1) - (a.matchScore ?? -1);
-            });
             return enriched;
           }),
           loadCachedApplications(userId),
@@ -137,12 +261,94 @@ export default function Jobs() {
     };
   }, []);
 
-  const filteredJobs = jobs.filter((job) => {
-    const matchesRole = job.title.toLowerCase().includes(roleFilter.toLowerCase());
-    const matchesLoc = job.location.toLowerCase().includes(locationFilter.toLowerCase());
-    const matchesMode = modeFilter === 'All' || job.workMode.toLowerCase() === modeFilter.toLowerCase();
-    return matchesRole && matchesLoc && matchesMode;
+  const getFilteredJobs = (activeFilters) => jobs.filter((job) => {
+    const matchesSearch = jobMatchesSearch(job, activeFilters.search);
+    const selectedRole = ROLE_OPTIONS.find((option) => option.label === activeFilters.roles);
+    const matchesRoles = !selectedRole || roleMatches(job.title, selectedRole);
+    const matchesExperience = jobMatchesExperienceFilters(
+      job.experienceRequirement,
+      activeFilters.experience ? [activeFilters.experience] : [],
+      activeFilters.yearsActive ? activeFilters.years : null,
+    );
+    const score = Number.isFinite(job.atsScore) ? job.atsScore : job.matchScore;
+    const matchesScore = activeFilters.score === 0 || (score !== null && score >= activeFilters.score);
+    return matchesSearch && matchesRoles && matchesExperience && matchesScore;
   });
+
+  const previewJobs = getFilteredJobs(filters);
+  const filteredJobs = getFilteredJobs(appliedFilters);
+  const suggestions = createJobSearchSuggestions(jobs, filters.search);
+  const showSuggestions = suggestionsOpen && filters.search.trim() !== '';
+  if (showHighestFirst) {
+    filteredJobs.sort((first, second) => {
+      const firstScore = Number.isFinite(first.atsScore) ? first.atsScore : first.matchScore;
+      const secondScore = Number.isFinite(second.atsScore) ? second.atsScore : second.matchScore;
+      return (secondScore ?? -1) - (firstScore ?? -1);
+    });
+  }
+
+  const updateFilter = (key, value) => setFilters((current) => ({ ...current, [key]: value }));
+  const selectExperienceLevel = (level) => {
+    const nextLevel = getNextExperienceLevel(filters.experience, level);
+    setFilters((current) => ({
+      ...current,
+      experience: nextLevel,
+      years: nextLevel ? EXPERIENCE_LEVEL_YEARS[nextLevel] : 4,
+      yearsActive: Boolean(nextLevel),
+    }));
+  };
+  const updateExperienceYears = (years) => {
+    const experience = getExperienceLevelForYears(years);
+    setFilters((current) => ({ ...current, experience, years, yearsActive: true }));
+  };
+  const applySearchImmediately = (search) => {
+    setFilters((current) => ({ ...current, search }));
+    setAppliedFilters((current) => ({ ...current, search }));
+    setSuggestionsOpen(false);
+    setActiveSuggestionIndex(0);
+  };
+  const selectSuggestion = (suggestion) => applySearchImmediately(suggestion.value);
+  const handleSearchKeyDown = (event) => {
+    if (event.key === 'Escape') {
+      setSuggestionsOpen(false);
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      applySearchImmediately(filters.search);
+      return;
+    }
+    if (!showSuggestions || suggestions.length === 0) {
+      return;
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActiveSuggestionIndex((current) => (current + 1) % suggestions.length);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveSuggestionIndex((current) => (current - 1 + suggestions.length) % suggestions.length);
+    }
+  };
+  const toggleRoleSelection = (role) => {
+    const roles = selectTargetRole(filters.roles, role);
+    setFilters((current) => ({ ...current, roles }));
+    setAppliedFilters((current) => ({ ...current, roles }));
+    setOpenDropdown('');
+  };
+  const clearFilters = () => {
+    const resetFilters = { ...EMPTY_JOB_FILTERS, roles: [], experience: '' };
+    setFilters(resetFilters);
+    setAppliedFilters(resetFilters);
+    setShowHighestFirst(true);
+    persistJobDiscoverState({
+      filters: resetFilters,
+      appliedFilters: resetFilters,
+      showHighestFirst: true,
+    });
+    setSuggestionsOpen(false);
+    setActiveSuggestionIndex(0);
+    setOpenDropdown('');
+  };
 
   const handleSaveJob = async (job) => {
     if (savedIds.includes(job.id)) return;
@@ -155,162 +361,336 @@ export default function Jobs() {
   };
 
   return (
-    <div style={{ maxWidth: '960px' }}>
-      <h1 style={{ fontSize: '24px', fontWeight: '700', color: '#f8fafc', marginBottom: '6px' }}>
-        Job Discovery & Match Scores
-      </h1>
-      <p style={{ color: '#b0bdcf', marginBottom: '20px', fontSize: '14px' }}>
-        {loading
-          ? 'Fetching jobs and calculating skill match scores...'
-          : 'Listings use weighted ATS scores when multiple evidence dimensions are available; otherwise, the skill match is shown separately.'}
-      </p>
-
-      {error && (
-        <div style={{ marginBottom: '16px', padding: '12px 14px', background: 'rgba(239, 68, 68, 0.14)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '10px', color: '#fca5a5', fontSize: '13px' }}>
-          {error}
+    <div className="jobs-page">
+      <header className="jobs-page-heading">
+        <div>
+          <p className="jobs-eyebrow">CAREERPATH / DISCOVER</p>
+          <h1>Find your next role</h1>
+          <p>{loading ? 'Fetching jobs and calculating your match scores...' : 'A focused view of roles ranked against your resume.'}</p>
         </div>
-      )}
+      </header>
 
-      {/* Filters */}
-      <div
-        className="ai-card"
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-          gap: '12px',
-          padding: '16px',
-          marginBottom: '20px',
-        }}
-      >
-        <input
-          type="text"
-          placeholder="Filter by role (e.g. Frontend)"
-          value={roleFilter}
-          onChange={(e) => setRoleFilter(e.target.value)}
-          className="ai-input"
-        />
-        <input
-          type="text"
-          placeholder="Filter by location (e.g. Chennai)"
-          value={locationFilter}
-          onChange={(e) => setLocationFilter(e.target.value)}
-          className="ai-input"
-        />
-        <select
-          value={modeFilter}
-          onChange={(e) => setModeFilter(e.target.value)}
-          className="ai-input"
-        >
-          <option value="All">All Work Modes</option>
-          <option value="On-site">On-site</option>
-          <option value="Hybrid">Hybrid</option>
-          <option value="Remote">Remote</option>
-          <option value="Full-time">Full-time</option>
-        </select>
-      </div>
+      {error && <div className="jobs-error">{error}</div>}
 
-      {/* Job Cards */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-        {filteredJobs.map((job) => {
-          const isSaved = savedIds.includes(job.id);
-          const atsScore = Number.isFinite(job.atsScore) ? job.atsScore : null;
-          return (
-            <div key={job.id} className="ai-card" style={{ padding: '22px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', marginBottom: '14px' }}>
-                <div>
-                  <h2 style={{ fontSize: '18px', fontWeight: '700', color: '#f8fafc', margin: '0 0 6px' }}>{job.title}</h2>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', fontSize: '13px', color: '#b0bdcf' }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#cbd5e1' }}>
-                      <Briefcase size={14} color="#a5b4fc" /> {job.company}
-                    </span>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                      <MapPin size={14} color="#67e8f9" /> {job.location} ({job.workMode})
-                    </span>
-                    <span>Experience required: {job.experienceRequirement || 'Not specified'}</span>
-                    <span>Source: {job.source} · {job.date}</span>
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.25), rgba(34, 211, 238, 0.2))',
-                    border: '1px solid rgba(34, 211, 238, 0.45)',
-                    color: '#67e8f9',
-                    padding: '6px 14px',
-                    borderRadius: '999px',
-                    fontWeight: '700',
-                    fontSize: '14px',
-                    boxShadow: '0 0 14px rgba(34, 211, 238, 0.2)',
-                  }}
-                >
-                  {atsScore === null
-                    ? `Skill Match: ${job.matchScore === null ? 'Unavailable' : `${job.matchScore}%`}`
-                    : `ATS Fit: ${atsScore}%`}
-                </div>
-              </div>
-
-              {/* Match Breakdown & Reasons */}
-              <div style={{ background: 'rgba(9, 13, 22, 0.65)', border: '1px solid rgba(148, 163, 184, 0.14)', borderRadius: '12px', padding: '14px', marginBottom: '16px', fontSize: '13px' }}>
-                {atsScore !== null && (
-                  <div style={{ marginBottom: '8px', color: '#b0bdcf' }}>
-                    Skill match {Number.isFinite(job.skillScore) ? job.skillScore : '—'}% · Role keywords {Number.isFinite(job.roleScore) ? job.roleScore : '—'}% · Experience/projects {Number.isFinite(job.experienceScore) ? job.experienceScore : '—'}%
-                    <div style={{ marginTop: '4px' }}>{job.scoreBasis}</div>
-                  </div>
-                )}
-                <div style={{ marginBottom: '6px', color: '#cbd5e1' }}>
-                  <strong style={{ color: '#6ee7b7' }}>Matched Skills:</strong>{' '}
-                  {job.matchScore === null ? 'Unavailable' : job.matchedSkills.length > 0 ? job.matchedSkills.join(', ') : 'None'}
-                </div>
-                <div style={{ marginBottom: '8px', color: '#cbd5e1' }}>
-                  <strong style={{ color: '#fca5a5' }}>Missing Skills:</strong>{' '}
-                  {job.matchScore === null ? 'Unavailable' : job.missingSkills.length > 0 ? job.missingSkills.join(', ') : 'None'}
-                </div>
-                {job.matchError && <div style={{ color: '#fca5a5', marginBottom: '8px' }}>{job.matchError}</div>}
-                <div style={{ color: '#b0bdcf' }}>
-                  {job.reasons.length > 0 && (
-                    <>
-                      <strong style={{ color: '#e2e8f0' }}>Why it matches:</strong>
-                      <ul style={{ margin: '4px 0 0', paddingLeft: '18px' }}>
-                        {job.reasons.map((r, idx) => (
-                          <li key={idx} style={{ marginBottom: '3px' }}>{r}</li>
-                        ))}
-                      </ul>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                {job.applyUrl && (
-                  <a
-                    href={job.applyUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="ai-btn-primary"
-                    style={{ textDecoration: 'none' }}
+      <section className="jobs-filter-panel" aria-label="Job filters">
+        <div className="jobs-search-row">
+          <div className="jobs-search-container" ref={searchContainerRef}>
+            <label className="jobs-search">
+              <Search size={16} aria-hidden="true" />
+              <input
+                type="search"
+                placeholder="Search jobs, skills, or titles (e.g., Python, FastAPI, Cyber Security)..."
+                value={filters.search}
+                onChange={(event) => {
+                  updateFilter('search', event.target.value);
+                  setSuggestionsOpen(Boolean(event.target.value.trim()));
+                  setActiveSuggestionIndex(0);
+                }}
+                onFocus={() => setSuggestionsOpen(Boolean(filters.search.trim()))}
+                onKeyDown={handleSearchKeyDown}
+                aria-label="Search jobs, skills, or titles"
+                aria-autocomplete="list"
+                aria-controls="jobs-search-suggestions"
+                aria-expanded={showSuggestions}
+                aria-activedescendant={showSuggestions && suggestions[activeSuggestionIndex]
+                  ? `job-search-suggestion-${activeSuggestionIndex}` : undefined}
+              />
+            </label>
+            {showSuggestions && (
+              <div id="jobs-search-suggestions" className="jobs-search-suggestions" role="listbox" aria-label="Job search suggestions">
+                {suggestions.length > 0 ? suggestions.map((suggestion, index) => (
+                  <button
+                    type="button"
+                    id={`job-search-suggestion-${index}`}
+                    key={`${suggestion.kind}:${suggestion.value}`}
+                    className={`jobs-search-suggestion${index === activeSuggestionIndex ? ' is-active' : ''}`}
+                    role="option"
+                    aria-selected={index === activeSuggestionIndex}
+                    onMouseEnter={() => setActiveSuggestionIndex(index)}
+                    onClick={() => selectSuggestion(suggestion)}
                   >
-                    Official Application Link <ExternalLink size={14} />
-                  </a>
+                    <span className="jobs-suggestion-copy">
+                      <span className="jobs-suggestion-value">{highlightSearchMatch(suggestion.value, filters.search)}</span>
+                      <span className="jobs-suggestion-kind">{suggestion.kind}</span>
+                    </span>
+                    <span className="jobs-suggestion-count">{suggestion.count} {suggestion.count === 1 ? 'job' : 'jobs'}</span>
+                  </button>
+                )) : (
+                  <div className="jobs-search-no-suggestions">No matching suggestions</div>
                 )}
+              </div>
+            )}
+          </div>
+          <div className="jobs-filter-actions">
+            <button type="button" className="jobs-clear-button" onClick={clearFilters}>Clear All</button>
+            <button
+              type="button"
+              className="jobs-apply-button"
+              onClick={() => {
+                setAppliedFilters({ ...filters });
+                setSuggestionsOpen(false);
+                setOpenDropdown('');
+              }}
+            >
+              Apply Filters <span>({previewJobs.length} Jobs Found)</span>
+            </button>
+          </div>
+        </div>
 
+        <div className="jobs-filter-grid">
+          <div className="jobs-filter-field jobs-role-field">
+            <div className={`jobs-filter-control${openDropdown === 'roles' ? ' is-open' : ''}`}>
+              <span className="jobs-filter-icon is-target"><Target size={15} /></span>
+              <div className="jobs-filter-value">
+                <div className="jobs-filter-label">
+                  <span>Target Roles</span>
+                </div>
+                <div className="jobs-selected-pills">
+                  {filters.roles ? (
+                    <span className="jobs-filter-pill">
+                      {filters.roles}
+                      <button
+                        type="button"
+                        aria-label={`Remove ${filters.roles} filter`}
+                        onClick={() => toggleRoleSelection(filters.roles)}
+                      ><X size={11} /></button>
+                    </span>
+                  ) : <span className="jobs-control-placeholder">All Roles</span>}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="jobs-dropdown-toggle"
+                aria-label="Toggle target roles"
+                aria-expanded={openDropdown === 'roles'}
+                onClick={() => setOpenDropdown(openDropdown === 'roles' ? '' : 'roles')}
+              ><ChevronDown size={15} /></button>
+              {openDropdown === 'roles' && (
+                <div className="jobs-dropdown-menu" role="group" aria-label="Target roles">
+                  {ROLE_OPTIONS.map((role) => {
+                    const checked = filters.roles === role.label;
+                    const count = jobs.filter((job) => roleMatches(job.title, role)).length;
+                    return (
+                      <label className="jobs-option-row" key={role.label}>
+                        <input type="checkbox" checked={checked} onChange={() => toggleRoleSelection(role.label)} />
+                        <span className="jobs-checkbox-mark">{checked && <Check size={11} />}</span>
+                        <span className={`jobs-role-dot jobs-role-dot-${ROLE_OPTIONS.indexOf(role)}`} aria-hidden="true" />
+                        <span className="jobs-option-label">{role.label}</span>
+                        <span className="jobs-option-count">{count} jobs</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="jobs-filter-field jobs-experience-field">
+            <div className={`jobs-filter-control${openDropdown === 'experience' ? ' is-open' : ''}`}>
+              <span className="jobs-filter-icon is-experience"><Layers3 size={15} /></span>
+              <button
+                type="button"
+                className="jobs-summary-trigger"
+                aria-expanded={openDropdown === 'experience'}
+                onClick={() => setOpenDropdown(openDropdown === 'experience' ? '' : 'experience')}
+              >
+                <span className="jobs-experience-trigger-copy">
+                  <span className="jobs-filter-label">Experience Level</span>
+                  <span className="jobs-experience-summary">
+                    {filters.experience
+                      ? <span className="jobs-filter-pill">{EXPERIENCE_OPTIONS.find((option) => option.id === filters.experience)?.summary}</span>
+                      : <span className="jobs-control-placeholder">Any experience level</span>}
+                  </span>
+                </span>
+                <ChevronDown size={15} />
+              </button>
+              {filters.experience && (
                 <button
                   type="button"
-                  onClick={() => handleSaveJob(job)}
-                  className="ai-btn-secondary"
-                  style={isSaved ? { borderColor: '#6ee7b7', color: '#6ee7b7', background: 'rgba(16, 185, 129, 0.12)' } : undefined}
-                >
-                  {isSaved ? <><CheckCircle2 size={15} /> Saved to Tracker</> : <><BookmarkPlus size={15} /> Save Job</>}
-                </button>
-              </div>
+                  className="jobs-inline-clear"
+                  aria-label="Clear experience level"
+                  onClick={() => selectExperienceLevel(filters.experience)}
+                ><X size={13} /></button>
+              )}
+              {openDropdown === 'experience' && (
+                <div className="jobs-dropdown-menu jobs-experience-menu" role="radiogroup" aria-label="Experience level">
+                  <button
+                    type="button"
+                    className={`jobs-experience-option${filters.experience === '' ? ' is-selected' : ''}`}
+                    role="radio"
+                    aria-checked={filters.experience === ''}
+                    onClick={() => {
+                      setFilters((current) => ({ ...current, experience: '', years: 4, yearsActive: false }));
+                    }}
+                  >
+                    <span className="jobs-radio-mark" />
+                    <span className="jobs-option-label">Any Experience Level</span>
+                  </button>
+                  {EXPERIENCE_OPTIONS.map((option) => {
+                    const checked = filters.experience === option.id;
+                    return (
+                      <button
+                        type="button"
+                        className={`jobs-experience-option${checked ? ' is-selected' : ''}`}
+                        key={option.id}
+                        role="radio"
+                        aria-checked={checked}
+                        onClick={() => selectExperienceLevel(option.id)}
+                      >
+                        <span className="jobs-radio-mark" />
+                        <span className="jobs-option-label">{option.label}</span>
+                      </button>
+                    );
+                  })}
+                  <div className="jobs-years-control">
+                    <div className="jobs-years-label"><span>0 years</span><span>Up to {filters.years} years</span></div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="12"
+                      value={filters.years}
+                      aria-label="Experience years selected"
+                      onChange={(event) => updateExperienceYears(Number(event.target.value))}
+                    />
+                    <div className="jobs-years-ticks" aria-hidden="true"><span>Entry</span><span>Mid</span><span>Senior</span><span>Lead</span></div>
+                  </div>
+                </div>
+              )}
             </div>
-          );
-        })}
-        {!loading && filteredJobs.length === 0 && (
-          <div className="ai-card" style={{ padding: '20px', color: '#b0bdcf', fontSize: '14px' }}>
-            {jobs.length === 0 ? 'No job listings are available yet.' : 'No jobs match the selected filters.'}
           </div>
-        )}
-      </div>
+
+          <div className="jobs-filter-field jobs-score-field">
+            <div className={`jobs-filter-control${openDropdown === 'score' ? ' is-open' : ''}`}>
+              <span className="jobs-filter-icon is-score"><Sparkles size={15} /></span>
+              <button
+                type="button"
+                className="jobs-score-trigger"
+                aria-expanded={openDropdown === 'score'}
+                onClick={() => setOpenDropdown(openDropdown === 'score' ? '' : 'score')}
+              >
+                <span className="jobs-experience-trigger-copy">
+                  <span className="jobs-filter-label">Match Score</span>
+                  <span className={`jobs-match-pill ${SCORE_OPTIONS.find((option) => option.value === filters.score)?.className || (filters.score > 0 ? 'is-emerald' : 'is-neutral')}`}>
+                    {SCORE_OPTIONS.find((option) => option.value === filters.score)?.summary || (filters.score > 0 ? `>${filters.score}%` : 'Any')}
+                  </span>
+                </span>
+                <ChevronDown size={15} />
+              </button>
+              {filters.score > 0 && (
+                <button
+                  type="button"
+                  className="jobs-inline-clear"
+                  aria-label="Clear match score filter"
+                  onClick={() => updateFilter('score', 0)}
+                ><X size={13} /></button>
+              )}
+              {openDropdown === 'score' && (
+                <div className="jobs-dropdown-menu jobs-score-menu" role="group" aria-label="Minimum match score">
+                  {SCORE_OPTIONS.map((option) => (
+                    <button
+                      type="button"
+                      key={option.value}
+                      className={`jobs-score-option${filters.score === option.value ? ' is-selected' : ''}`}
+                      onClick={() => {
+                        updateFilter('score', option.value);
+                        setOpenDropdown('');
+                      }}
+                    >
+                      <span className={`jobs-match-pill ${option.className}`}>{option.summary}</span>
+                      <span className="jobs-option-label">{option.label}</span>
+                      {filters.score === option.value && <Check size={14} />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+        </div>
+      </section>
+
+      <section className="jobs-results-section" aria-labelledby="jobs-results-title">
+        <div className="jobs-results-heading">
+          <div>
+            <h2 id="jobs-results-title">Job Matches for {candidateName}</h2>
+            <p>{filteredJobs.length} Matching Jobs based on Resume &amp; Selected Filters</p>
+          </div>
+          <label className="jobs-sort-toggle">
+            <span>Show highest AI match score first</span>
+            <input type="checkbox" checked={showHighestFirst} onChange={(event) => setShowHighestFirst(event.target.checked)} />
+            <span className="jobs-switch" aria-hidden="true" />
+          </label>
+        </div>
+
+        <div className="jobs-results-grid">
+          {filteredJobs.map((job) => {
+            const isSaved = savedIds.includes(job.id);
+            const atsScore = Number.isFinite(job.atsScore) ? job.atsScore : null;
+            const displayScore = atsScore ?? job.matchScore;
+            const expanded = Boolean(openDetails[job.id]);
+            return (
+              <article key={job.id} className="jobs-result-card">
+                <div className="jobs-card-heading">
+                  <div className="jobs-card-title-block">
+                    <h3>{job.title}</h3>
+                    <p className="jobs-card-company">{job.company}</p>
+                  </div>
+                  <span className={`jobs-score-badge${displayScore === null ? ' is-unavailable' : ''}`}>
+                    {displayScore === null ? 'Match unavailable' : `${displayScore}% AI Match Score`}
+                  </span>
+                </div>
+
+                <div className="jobs-card-meta">
+                  <span><MapPin size={14} />{job.workMode} · {job.location}</span>
+                  <span><Briefcase size={14} />{job.experienceRequirement}</span>
+                  <span>{job.jobType}</span>
+                  <span>{formatPostedDate(job.date)}</span>
+                </div>
+                <p className="jobs-matched-skills">
+                  <strong>Matches:</strong> {job.matchScore === null ? 'Skills unavailable' : job.matchedSkills.length ? job.matchedSkills.join(', ') : 'No matching skills listed'}
+                </p>
+
+                {expanded && (
+                  <div className="jobs-card-details">
+                    {atsScore !== null && <p>Skill match {Number.isFinite(job.skillScore) ? job.skillScore : '—'}% · Role keywords {Number.isFinite(job.roleScore) ? job.roleScore : '—'}% · Experience/projects {Number.isFinite(job.experienceScore) ? job.experienceScore : '—'}%</p>}
+                    {job.scoreBasis && <p>{job.scoreBasis}</p>}
+                    <p><strong>Missing skills:</strong> {job.matchScore === null ? 'Unavailable' : job.missingSkills.length ? job.missingSkills.join(', ') : 'None listed'}</p>
+                    {job.matchError && <p className="jobs-match-error">{job.matchError}</p>}
+                    {job.reasons.length > 0 && <p><strong>Why it matches:</strong> {job.reasons.join(' · ')}</p>}
+                    <p className="jobs-card-source">{job.source}</p>
+                  </div>
+                )}
+
+                <div className="jobs-card-actions">
+                  <button
+                    type="button"
+                    className="jobs-details-button"
+                    aria-expanded={expanded}
+                    onClick={() => setOpenDetails((current) => ({ ...current, [job.id]: !current[job.id] }))}
+                  >{expanded ? 'Hide Details' : 'View Details'}</button>
+                  {job.applyUrl && (
+                    <a href={job.applyUrl} target="_blank" rel="noreferrer" className="jobs-quick-apply">
+                      Quick Apply <ExternalLink size={13} />
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleSaveJob(job)}
+                    className={`jobs-save-button${isSaved ? ' is-saved' : ''}`}
+                  >
+                    {isSaved ? <><CheckCircle2 size={14} /> Saved</> : <><BookmarkPlus size={14} /> Save Job</>}
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+          {!loading && filteredJobs.length === 0 && (
+            <div className="jobs-empty-state">
+              {jobs.length === 0 ? 'No job listings are available yet.' : 'No jobs match the selected filters.'}
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

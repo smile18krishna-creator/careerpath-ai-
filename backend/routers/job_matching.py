@@ -1,7 +1,8 @@
-from sqlalchemy import literal, true
+from sqlalchemy import true
 from job_parser import normalize_skill_list
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from database import get_db
 from job_fit import calculate_job_fit
@@ -57,6 +58,14 @@ def _resume_skill_names(resume: Resume | None) -> set[str]:
     } if isinstance(skills, list) else set()
 
 
+def _job_role(job: Job) -> str:
+    return (
+        getattr(job, "role", None)
+        or getattr(job, "category", None)
+        or job.title
+    )
+
+
 @router.get("/{user_id}")
 def match_user_with_all_jobs(
     user_id: int,
@@ -65,15 +74,47 @@ def match_user_with_all_jobs(
 ):
     require_owner(user_id, current_user)
 
+    try:
+        return _query_all_job_matches(db, user_id)
+    except OperationalError as error:
+        if not _is_transient_disconnect(error):
+            raise
+
+        bind = db.get_bind()
+        db.invalidate()
+        retry_db = sessionmaker(bind=bind, autoflush=False)()
+        try:
+            return _query_all_job_matches(retry_db, user_id)
+        finally:
+            retry_db.close()
+
+
+def _is_transient_disconnect(error: OperationalError) -> bool:
+    if error.connection_invalidated:
+        return True
+
+    message = str(error.orig).lower()
+    return any(
+        marker in message
+        for marker in (
+            "consuming input failed",
+            "ssl error: unexpected eof",
+            "ssl connection has been closed",
+            "server closed the connection unexpectedly",
+            "connection reset by peer",
+            "broken pipe",
+        )
+    )
+
+
+def _query_all_job_matches(db: Session, user_id: int) -> list[dict]:
     required_skill = aliased(Skill)
     user_skill = aliased(Skill)
     job_rows = (
         db.query(
-            User.id.label("user_id"),
             Job.id.label("job_id"),
             Job.title.label("job_title"),
             required_skill.name.label("skill_name"),
-            literal("required").label("skill_type"),
         )
         .select_from(User)
         .join(Job, true())
@@ -83,31 +124,23 @@ def match_user_with_all_jobs(
     )
     user_rows = (
         db.query(
-            User.id.label("user_id"),
-            literal(None, type_=Job.id.type).label("job_id"),
-            literal(None, type_=Job.title.type).label("job_title"),
             user_skill.name.label("skill_name"),
-            literal("user").label("skill_type"),
         )
         .select_from(User)
         .outerjoin(user_skills, user_skills.c.user_id == User.id)
         .outerjoin(user_skill, user_skill.id == user_skills.c.skill_id)
         .filter(User.id == user_id)
     )
-    rows = job_rows.union_all(user_rows).all()
-    if not rows:
+    job_rows = job_rows.all()
+    user_rows = user_rows.all()
+    if not job_rows and not user_rows:
         raise HTTPException(status_code=404, detail="User not found")
 
-    user_skill_names = set()
+    user_skill_names = {
+        row.skill_name for row in user_rows if row.skill_name is not None
+    }
     job_skills_by_id = {}
-    for row in rows:
-        if row.skill_type == "user":
-            if row.skill_name is not None:
-                user_skill_names.add(row.skill_name)
-            continue
-        if row.job_id is None:
-            continue
-
+    for row in job_rows:
         job = job_skills_by_id.setdefault(
             row.job_id,
             {"title": row.job_title, "required_skills": set()},
@@ -144,6 +177,7 @@ def match_user_with_all_jobs(
                 sorted(normalize_skill_list(job_data["required_skills"])),
                 result["matching_skills"],
                 job.experience_requirement,
+                role=_job_role(job),
             ))
         results.append(result)
     return results
@@ -201,5 +235,6 @@ def match_user_with_job(
             & set(normalize_skill_list({skill.name for skill in job.required_skills}))
         ),
         job.experience_requirement,
+        role=_job_role(job),
     ))
     return result

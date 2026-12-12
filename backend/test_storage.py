@@ -52,16 +52,22 @@ def test_supabase_storage_removes_multiple_objects_in_one_request(monkeypatch):
     class FakeResponse:
         status_code = 200
 
-    def fake_remove(url, **kwargs):
+    def fake_remove(method, url, **kwargs):
+        request["method"] = method
         request["url"] = url
         request.update(kwargs)
         return FakeResponse()
 
-    monkeypatch.setattr("storage.httpx.post", fake_remove)
+    monkeypatch.setattr("storage.httpx.request", fake_remove)
+    monkeypatch.setattr(
+        "storage.httpx.post",
+        lambda *_args, **_kwargs: pytest.fail("object removal must use DELETE"),
+    )
 
     remove_objects(["users/1/old-a.pdf", "users/1/old-b.pdf"])
 
     assert request["url"] == "https://project.supabase.co/storage/v1/object/resumes"
+    assert request["method"] == "DELETE"
     assert request["json"]["prefixes"] == [
         "users/1/old-a.pdf",
         "users/1/old-b.pdf",
@@ -76,15 +82,21 @@ def test_supabase_storage_removes_single_object(monkeypatch):
     class FakeResponse:
         status_code = 200
 
-    def fake_remove(url, **kwargs):
+    def fake_remove(method, url, **kwargs):
+        request["method"] = method
         request["url"] = url
         request.update(kwargs)
         return FakeResponse()
 
-    monkeypatch.setattr("storage.httpx.post", fake_remove)
+    monkeypatch.setattr("storage.httpx.request", fake_remove)
+    monkeypatch.setattr(
+        "storage.httpx.post",
+        lambda *_args, **_kwargs: pytest.fail("object removal must use DELETE"),
+    )
 
     remove_object("users/1/old.pdf")
 
+    assert request["method"] == "DELETE"
     assert request["json"]["prefixes"] == ["users/1/old.pdf"]
 
 

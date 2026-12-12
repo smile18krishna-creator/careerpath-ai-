@@ -2,6 +2,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import object_session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -15,6 +16,7 @@ from career_ai import (
 from database import Base, get_db
 from models import Job, Resume, Skill, User
 from routers.ai_resume import router as ai_resume_router
+import routers.job_matching as job_matching
 from routers.job_matching import router as job_matching_router
 from routers.resumes import router as resumes_router
 from routers.user_skills import router as user_skills_router
@@ -211,7 +213,7 @@ def test_batch_job_matching_returns_scores_for_all_jobs(client_and_users):
     matching_queries = []
 
     def capture_matching_query(_connection, _cursor, statement, _parameters, _context, _many):
-        if "UNION ALL" in statement.upper():
+        if "job_skills" in statement.lower() or "user_skills" in statement.lower():
             matching_queries.append(statement)
 
     event.listen(db.get_bind(), "before_cursor_execute", capture_matching_query)
@@ -222,7 +224,8 @@ def test_batch_job_matching_returns_scores_for_all_jobs(client_and_users):
         event.remove(db.get_bind(), "before_cursor_execute", capture_matching_query)
 
     assert response.status_code == 200
-    assert len(matching_queries) == 1
+    assert len(matching_queries) == 2
+    assert all("UNION ALL" not in statement.upper() for statement in matching_queries)
     matches = {match["job_id"]: match for match in response.json()}
     assert len(matches) == len(jobs)
     full_stack_match = matches[jobs[0].id]
@@ -233,12 +236,82 @@ def test_batch_job_matching_returns_scores_for_all_jobs(client_and_users):
     assert full_stack_match["ats_score"] is None
     assert matches[jobs[1].id]["match_percentage"] == 100
     assert matches[jobs[2].id]["match_percentage"] == 0
-    assert matches[jobs[2].id]["required_skills_match_score"] is None
+    assert matches[jobs[2].id]["required_skills_match_score"] == 0
     assert matches[jobs[2].id]["ats_score"] is None
 
     single_match = client.get(f"/api/matching/{first_user.id}/{jobs[0].id}")
     assert single_match.status_code == 200
     assert single_match.json() == full_stack_match
+
+
+def test_batch_job_matching_retries_transient_ssl_disconnect(
+    client_and_users,
+    monkeypatch,
+):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+    db = object_session(first_user)
+    python = Skill(name="Python")
+    first_user.skills.append(python)
+    job = Job(
+        title="Backend Engineer",
+        company="Example Co",
+        required_skills=[python],
+    )
+    db.add(job)
+    db.commit()
+    query_sessions = []
+    query_matches = job_matching._query_all_job_matches
+    invalidations = []
+
+    def release_in_memory_session():
+        invalidations.append(True)
+        db.rollback()
+
+    monkeypatch.setattr(db, "invalidate", release_in_memory_session)
+
+    def fail_once_then_query(session, user_id):
+        query_sessions.append(session)
+        if len(query_sessions) == 1:
+            raise OperationalError(
+                "SELECT matching rows",
+                {},
+                Exception("consuming input failed: SSL error: unexpected eof while reading"),
+            )
+        return query_matches(session, user_id)
+
+    monkeypatch.setattr(
+        "routers.job_matching._query_all_job_matches",
+        fail_once_then_query,
+    )
+
+    response = client.get(f"/api/matching/{first_user.id}")
+
+    assert response.status_code == 200
+    assert len(query_sessions) == 2
+    assert query_sessions[0] is not query_sessions[1]
+    assert invalidations == [True]
+    match = response.json()[0]
+    assert match["job_id"] == job.id
+    assert match["match_percentage"] == 100
+    assert match["matching_skills"] == ["python"]
+    assert match["missing_skills"] == []
+
+
+def test_batch_job_matching_accepts_job_model_without_role_category(client_and_users):
+    client, first_user, _second_user = client_and_users
+    client.cookies.set("careerpath_session", create_access_token(first_user.id))
+    db = object_session(first_user)
+    job = Job(title="Backend Engineer", company="Example Co")
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+
+    response = client.get(f"/api/matching/{first_user.id}")
+
+    assert response.status_code == 200
+    assert response.json()[0]["job_id"] == job.id
+    assert response.json()[0]["job_title"] == "Backend Engineer"
 
 
 def test_signed_upload_intent_is_authenticated_and_user_scoped(client_and_users, monkeypatch):

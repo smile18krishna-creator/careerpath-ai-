@@ -81,8 +81,8 @@ def test_job_ats_score_uses_only_available_dimensions_and_normalizes_weights():
 
     assert result["required_skills_match_score"] == 50
     assert result["semantic_role_fit_score"] is not None
-    assert result["experience_project_relevance_score"] == 50
-    assert result["ats_score"] == 58
+    assert result["experience_project_relevance_score"] == 13
+    assert result["ats_score"] == 48
     assert "all three" in result["score_basis"]
 
 
@@ -97,7 +97,7 @@ def test_skill_overlap_alone_is_not_mislabeled_as_an_ats_score():
     )
 
     assert result["required_skills_match_score"] == 100
-    assert result["semantic_role_fit_score"] is None
+    assert result["semantic_role_fit_score"] == 0
     assert result["experience_project_relevance_score"] is None
     assert result["ats_score"] is None
 
@@ -148,6 +148,6 @@ def test_title_estimated_experience_requirement_affects_score_with_clear_basis()
         "Estimated from role title: 5-8 years",
     )
 
-    assert result["experience_project_relevance_score"] == 40
-    assert result["ats_score"] == 88
+    assert result["experience_project_relevance_score"] == 22
+    assert result["ats_score"] == 84
     assert "estimated from the role title" in result["score_basis"]

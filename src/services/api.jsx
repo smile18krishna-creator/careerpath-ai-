@@ -101,7 +101,11 @@ export const careerApi = {
     return response;
   },
   getUserResumes: () => api.get(`/api/resumes/user/${currentUserId()}`),
-  analyzeResume: (resumeId) => api.get(`/api/resumes/${resumeId}/analyze`),
+  analyzeResume: async (resumeId) => {
+    const response = await api.get(`/api/resumes/${resumeId}/analyze`);
+    invalidateResumeDependentData(currentUserId());
+    return response;
+  },
   getResumeAnalysis: (resumeId) => api.get(`/api/resumes/${resumeId}/analysis`),
   saveResumeSkills: async (resumeId) => {
     const response = await api.post(`/api/resumes/${resumeId}/save-skills`);
@@ -128,8 +132,18 @@ export const careerApi = {
     invalidateUserDataCache(currentUserId(), ['jobs', 'jobsPage', 'jobMatches', 'dashboard', 'learning:*', 'skillGap:*']);
     return response;
   },
-  addJobSkill: (jobId, skillName) =>
-    api.post(`/api/jobs/${jobId}/skills`, { skill_name: skillName }),
+  addJobSkill: async (jobId, skillName) => {
+    const response = await api.post(`/api/jobs/${jobId}/skills`, { skill_name: skillName });
+    invalidateUserDataCache(currentUserId(), [
+      'jobs',
+      'jobsPage',
+      'jobMatches',
+      'dashboard',
+      'learning:*',
+      'skillGap:*',
+    ]);
+    return response;
+  },
   getJobMatches: () => api.get(`/api/matching/${currentUserId()}`),
   matchJob: (userId, jobId) => {
     const resolvedJobId = jobId !== undefined ? jobId : userId;
@@ -174,6 +188,8 @@ const invalidateApplicationDependentData = (userId) =>
 const invalidateSkillDependentData = (userId) =>
   invalidateUserDataCache(userId, [
     'profileSkills',
+    'resumeAnalysis',
+    'resumeFixes',
     'jobsPage',
     'jobMatches',
     'dashboard',
